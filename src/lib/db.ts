@@ -815,8 +815,8 @@ export async function logAudit(
  action: string,
  entityType: string,
  entityId: number | null,
- details?: string,
- ipAddress?: string
+ details?: string | null,
+ ipAddress?: string | null
 ): Promise<void> {
  const db = getDb();
  await db.execute({
@@ -831,7 +831,7 @@ export async function createNotification(
  message: string,
  type: 'info' | 'success' | 'warning' | 'alert' = 'info',
  leagueId?: number | null,
- entityType?: string,
+ entityType?: string | null,
  entityId?: number | null
 ): Promise<void> {
  const db = getDb();
@@ -846,7 +846,7 @@ export async function notifyLeagueAdmins(
  title: string,
  message: string,
  type: 'info' | 'success' | 'warning' | 'alert' = 'info',
- entityType?: string,
+ entityType?: string | null,
  entityId?: number | null,
  excludeUserId?: number
 ): Promise<void> {
@@ -870,7 +870,7 @@ export async function notifySuperadmins(
  message: string,
  type: 'info' | 'success' | 'warning' | 'alert' = 'info',
  leagueId?: number | null,
- entityType?: string,
+ entityType?: string | null,
  entityId?: number | null
 ): Promise<void> {
  const db = getDb();
