@@ -112,7 +112,7 @@ export async function PATCH(
  if (fields.length > 0) {
  fields.push('updated_at = CURRENT_TIMESTAMP');
  values.push(leagueId);
- await db.execute({ sql: `UPDATE leagues SET ${fields.join(', ')} WHERE id = ?`, args: values });
+ await db.execute({ sql: `UPDATE leagues SET ${fields.join(', ')} WHERE id = ?`, args: values as any[] });
  }
 
  if (validated.sport_ids !== undefined) {

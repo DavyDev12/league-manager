@@ -161,7 +161,7 @@ export async function PATCH(
  if (fields.length > 0) {
  fields.push('updated_at = CURRENT_TIMESTAMP');
  values.push(matchId);
- await db.execute({ sql: `UPDATE matches SET ${fields.join(', ')} WHERE id = ?`, args: values });
+ await db.execute({ sql: `UPDATE matches SET ${fields.join(', ')} WHERE id = ?`, args: values as any[] });
  }
 
  await logAudit(user.id, 'UPDATE_MATCH', 'match', matchId, `Updated match fields`, request.headers.get('x-forwarded-for'));

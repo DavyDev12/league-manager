@@ -165,7 +165,7 @@ export async function PATCH(
     if (fields.length > 0) {
       fields.push('updated_at = CURRENT_TIMESTAMP');
       values.push(athleteId);
-      await db.execute({ sql: `UPDATE athletes SET ${fields.join(', ')} WHERE id = ?`, args: values });
+      await db.execute({ sql: `UPDATE athletes SET ${fields.join(', ')} WHERE id = ?`, args: values as any[] });
     }
 
     const updatedResult = await db.execute({ sql: 'SELECT * FROM athletes WHERE id = ?', args: [athleteId] });
