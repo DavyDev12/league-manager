@@ -5,8 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start",
-    "seed:superadmin": "tsx scripts/seed-superadmin.ts"
+    "start": "next start"
   },
   "dependencies": {
     "@libsql/client": "^0.14.0",
