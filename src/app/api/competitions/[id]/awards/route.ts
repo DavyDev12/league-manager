@@ -105,7 +105,7 @@ export async function POST(
  args: [competitionId, validated.award_type, validated.team_id || null, validated.athlete_id || null, validated.custom_label || null],
  });
 
- const awardId = Number(result.lastInsertRowid);
+ const awardId = Number((result as any).lastInsertRowid);
  const awardResult = await db.execute({
  sql: `SELECT aw.*, t.name as team_name, a.name as athlete_name
  FROM awards aw

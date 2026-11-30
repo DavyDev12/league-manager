@@ -162,7 +162,7 @@ export async function POST(
  args: [competitionId, validated.rule_type, validated.threshold, validated.suspension_matches, validated.description || null],
  });
 
- const ruleId = Number(result.lastInsertRowid);
+ const ruleId = Number((result as any).lastInsertRowid);
  const ruleResult = await db.execute({ sql: 'SELECT * FROM suspension_rules WHERE id = ?', args: [ruleId] });
  const rule = ruleResult.rows[0] as unknown as SuspensionRule;
 
@@ -206,7 +206,7 @@ export async function POST(
  ],
  });
 
- const recordId = Number(result.lastInsertRowid);
+ const recordId = Number((result as any).lastInsertRowid);
  const recordResult = await db.execute({ sql: 'SELECT * FROM disciplinary_records WHERE id = ?', args: [recordId] });
  const record = recordResult.rows[0] as unknown as DisciplinaryRecord;
 

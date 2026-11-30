@@ -238,7 +238,7 @@ export async function DELETE(
 
  const result = await db.execute({ sql: 'DELETE FROM matches WHERE competition_id = ?', args: [competitionId] });
 
- await logAudit(user.id, 'DELETE_FIXTURES', 'competition', competitionId, `Deleted ${result.changes} matches`, request.headers.get('x-forwarded-for'));
+ await logAudit(user.id, 'DELETE_FIXTURES', 'competition', competitionId, `Deleted ${(result as any).changes} matches`, request.headers.get('x-forwarded-for'));
 
- return NextResponse.json({ deleted: result.changes });
+ return NextResponse.json({ deleted: (result as any).changes });
 }

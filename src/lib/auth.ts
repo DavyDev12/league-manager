@@ -78,7 +78,7 @@ export async function createUser(
  args: [email.toLowerCase().trim(), hash, name.trim(), role, 'active'],
  });
 
- const userId = Number(result.lastInsertRowid);
+ const userId = Number((result as any).lastInsertRowid);
  const userResult = await db.execute({ sql: 'SELECT * FROM users WHERE id = ?', args: [userId] });
  const user = userResult.rows[0] as unknown as User;
 
@@ -125,7 +125,7 @@ export async function updateUserStatus(userId: number, status: UserStatus, updat
  args: [status, userId],
  });
 
- if (result.changes && result.changes > 0) {
+ if ((result as any).changes && (result as any).changes > 0) {
  await logAudit(updatedBy, 'UPDATE_USER_STATUS', 'user', userId, `Status changed to ${status}`);
  return true;
  }
@@ -143,7 +143,7 @@ export async function deleteUser(userId: number, deletedBy: number): Promise<boo
  }
 
  const result = await db.execute({ sql: 'DELETE FROM users WHERE id = ?', args: [userId] });
- if (result.changes && result.changes > 0) {
+ if ((result as any).changes && (result as any).changes > 0) {
  await logAudit(deletedBy, 'DELETE_USER', 'user', userId, `Deleted user: ${user?.email}`);
  return true;
  }

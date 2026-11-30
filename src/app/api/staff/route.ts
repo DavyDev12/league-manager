@@ -119,7 +119,7 @@ export async function POST(request: NextRequest) {
  ],
  });
 
- const staffId = Number(result.lastInsertRowid);
+ const staffId = Number((result as any).lastInsertRowid);
  const staffResult = await db.execute({ sql: 'SELECT * FROM staff WHERE id = ?', args: [staffId] });
  const staff = staffResult.rows[0] as unknown as Staff;
 

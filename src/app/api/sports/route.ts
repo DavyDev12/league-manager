@@ -43,7 +43,7 @@ export async function POST(request: NextRequest) {
  args: [validated.name.trim(), validated.icon || null],
  });
 
- const sportId = Number(result.lastInsertRowid);
+ const sportId = Number((result as any).lastInsertRowid);
  const sportResult = await db.execute({ sql: 'SELECT * FROM sports WHERE id = ?', args: [sportId] });
  const sport = sportResult.rows[0] as unknown as Sport;
 

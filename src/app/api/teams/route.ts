@@ -104,7 +104,7 @@ export async function POST(request: NextRequest) {
  ],
  });
 
- const teamId = Number(result.lastInsertRowid);
+ const teamId = Number((result as any).lastInsertRowid);
  const teamResult = await db.execute({ sql: 'SELECT * FROM teams WHERE id = ?', args: [teamId] });
  const team = teamResult.rows[0] as unknown as Team;
 

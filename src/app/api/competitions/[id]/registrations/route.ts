@@ -133,7 +133,7 @@ export async function POST(
  args: [validated.athlete_id, validated.team_registration_id, competitionId, validated.jersey_number ?? null, validated.position || null],
  });
 
- const regId = Number(result.lastInsertRowid);
+ const regId = Number((result as any).lastInsertRowid);
  const regResult = await db.execute({ sql: 'SELECT * FROM athlete_registrations WHERE id = ?', args: [regId] });
  const reg = regResult.rows[0] as unknown as AthleteRegistration;
 
@@ -184,7 +184,7 @@ export async function POST(
  args: [validated.team_id, competitionId, validated.group_id || null],
  });
 
- const regId = Number(result.lastInsertRowid);
+ const regId = Number((result as any).lastInsertRowid);
  const regResult = await db.execute({ sql: 'SELECT * FROM team_registrations WHERE id = ?', args: [regId] });
  const reg = regResult.rows[0] as unknown as TeamRegistration;
 

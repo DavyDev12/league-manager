@@ -119,7 +119,7 @@ export async function POST(request: NextRequest) {
  ],
  });
 
- const competitionId = Number(result.lastInsertRowid);
+ const competitionId = Number((result as any).lastInsertRowid);
  const compResult = await db.execute({ sql: 'SELECT * FROM competitions WHERE id = ?', args: [competitionId] });
  const competition = compResult.rows[0] as unknown as Competition;
 

@@ -133,7 +133,7 @@ export async function POST(request: NextRequest) {
  ],
  });
 
- const athleteId = Number(result.lastInsertRowid);
+ const athleteId = Number((result as any).lastInsertRowid);
 
  if (validated.team_id) {
  await db.execute({

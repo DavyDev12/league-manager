@@ -137,7 +137,7 @@ export async function POST(
  ],
  });
 
- const eventId = Number(result.lastInsertRowid);
+ const eventId = Number((result as any).lastInsertRowid);
  const eventResult = await db.execute({
  sql: `SELECT me.*, a.name as athlete_name, ra.name as related_athlete_name, t.name as team_name
  FROM match_events me

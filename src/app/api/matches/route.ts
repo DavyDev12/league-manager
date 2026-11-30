@@ -127,7 +127,7 @@ export async function POST(request: NextRequest) {
  ],
  });
 
- const matchId = Number(result.lastInsertRowid);
+ const matchId = Number((result as any).lastInsertRowid);
  const matchResult = await db.execute({ sql: 'SELECT * FROM matches WHERE id = ?', args: [matchId] });
  const match = matchResult.rows[0] as unknown as Match;
 

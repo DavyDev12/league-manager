@@ -62,7 +62,7 @@ export async function PATCH(request: NextRequest) {
  sql: 'UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?',
  args: [notification_id, user.id],
  });
- if (!result.changes || result.changes === 0) {
+ if (!(result as any).changes || (result as any).changes === 0) {
  return NextResponse.json({ error: 'Notificação não encontrada' }, { status: 404 });
  }
  return NextResponse.json({ success: true });

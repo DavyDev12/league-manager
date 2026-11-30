@@ -86,7 +86,7 @@ export async function POST(request: NextRequest) {
  ],
  });
 
- const leagueId = Number(result.lastInsertRowid);
+ const leagueId = Number((result as any).lastInsertRowid);
 
  if (validated.sport_ids && validated.sport_ids.length > 0) {
  for (const sportId of validated.sport_ids) {
