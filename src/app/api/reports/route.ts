@@ -52,7 +52,7 @@ export async function GET(request: NextRequest) {
  } else if (leagueId) { where.push('t.league_id = ?'); params.push(leagueId); }
  if (where.length) query += ' WHERE ' + where.join(' AND ');
  query += ' ORDER BY l.name, t.name';
- const result = await db.execute({ sql: query, args: params });
+ const result = await db.execute({ sql: query, args: params as any[] });
  data = result.rows as unknown as Record<string, unknown>[];
  filename = 'equipes.csv';
  break;
@@ -67,7 +67,7 @@ export async function GET(request: NextRequest) {
  } else if (leagueId) { where.push('a.league_id = ?'); params.push(leagueId); }
  if (where.length) query += ' WHERE ' + where.join(' AND ');
  query += ' ORDER BY l.name, t.name, a.name';
- const result = await db.execute({ sql: query, args: params });
+ const result = await db.execute({ sql: query, args: params as any[] });
  data = result.rows as unknown as Record<string, unknown>[];
  filename = 'atletas.csv';
  break;
@@ -156,7 +156,7 @@ export async function GET(request: NextRequest) {
  if (dateTo) { where.push('al.created_at <= ?'); params.push(dateTo + 'T23:59:59'); }
  if (where.length) query += ' WHERE ' + where.join(' AND ');
  query += ' ORDER BY al.created_at DESC LIMIT 5000';
- const result = await db.execute({ sql: query, args: params });
+ const result = await db.execute({ sql: query, args: params as any[] });
  data = result.rows as unknown as Record<string, unknown>[];
  filename = 'auditoria.csv';
  break;

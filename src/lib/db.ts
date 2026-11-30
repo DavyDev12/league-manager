@@ -909,10 +909,10 @@ export async function paginate<T>(
  const db = getDb();
  const offset = (page - 1) * pageSize;
 
- const countResult = await db.execute({ sql: countQuery, args: params });
+ const countResult = await db.execute({ sql: countQuery, args: params as any[] });
  const total = Number(countResult.rows[0]?.count ?? 0);
 
- const dataResult = await db.execute({ sql: `${query} LIMIT ? OFFSET ?`, args: [...params, pageSize, offset] });
+ const dataResult = await db.execute({ sql: `${query} LIMIT ? OFFSET ?`, args: [...params, pageSize, offset] as any[] });
  const data = dataResult.rows as unknown as T[];
 
  return {
