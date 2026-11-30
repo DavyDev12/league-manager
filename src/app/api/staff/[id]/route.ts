@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getUserFromToken } from '@/lib/auth';
-import { getDb, logAudit, userHasLeagueAccess, type Staff } from '@/lib/db';
+import { getDb, dbExec, logAudit, userHasLeagueAccess, type Staff } from '@/lib/db';
 
 const DIRIGENTE_ROLES = ['presidente', 'vice_presidente', 'diretor', 'coordenador', 'representante', 'responsavel_equipe'];
 const COMISSAO_ROLES = ['tecnico', 'auxiliar_tecnico', 'preparador_fisico', 'preparador_goleiros', 'fisioterapeuta', 'medico', 'analista_desempenho', 'outro'];
@@ -99,7 +99,7 @@ export async function PATCH(
  if (fields.length > 0) {
  fields.push('updated_at = CURRENT_TIMESTAMP');
  values.push(staffId);
- await db.execute({ sql: `UPDATE staff SET ${fields.join(', ')} WHERE id = ?`, args: values as any[] });
+ await dbExec(`UPDATE staff SET ${fields.join(', ')} WHERE id = ?`, values);
  }
 
  const updatedResult = await db.execute({ sql: 'SELECT * FROM staff WHERE id = ?', args: [staffId] });

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getUserFromToken } from '@/lib/auth';
-import { getDb, logAudit, userHasLeagueAccess, type Match, type MatchEvent, type Competition } from '@/lib/db';
+import { getDb, dbExec, logAudit, userHasLeagueAccess, type Match, type MatchEvent, type Competition } from '@/lib/db';
 
 const updateMatchSchema = z.object({
  match_date: z.string().regex(/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?)?$/).optional(),
@@ -161,7 +161,7 @@ export async function PATCH(
  if (fields.length > 0) {
  fields.push('updated_at = CURRENT_TIMESTAMP');
  values.push(matchId);
- await db.execute({ sql: `UPDATE matches SET ${fields.join(', ')} WHERE id = ?`, args: values as any[] });
+ await dbExec(`UPDATE matches SET ${fields.join(', ')} WHERE id = ?`, values);
  }
 
  await logAudit(user.id, 'UPDATE_MATCH', 'match', matchId, `Updated match fields`, request.headers.get('x-forwarded-for'));

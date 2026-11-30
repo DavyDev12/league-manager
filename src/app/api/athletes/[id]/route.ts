@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getUserFromToken } from '@/lib/auth';
-import { getDb, logAudit, userHasLeagueAccess, type Athlete, type AthleteHistory, type Transfer } from '@/lib/db';
+import { getDb, dbExec, logAudit, userHasLeagueAccess, type Athlete, type AthleteHistory, type Transfer } from '@/lib/db';
 
 const updateAthleteSchema = z.object({
   name: z.string().min(2).optional(),
@@ -165,7 +165,7 @@ export async function PATCH(
     if (fields.length > 0) {
       fields.push('updated_at = CURRENT_TIMESTAMP');
       values.push(athleteId);
-      await db.execute({ sql: `UPDATE athletes SET ${fields.join(', ')} WHERE id = ?`, args: values as any[] });
+      await dbExec(`UPDATE athletes SET ${fields.join(', ')} WHERE id = ?`, values);
     }
 
     const updatedResult = await db.execute({ sql: 'SELECT * FROM athletes WHERE id = ?', args: [athleteId] });

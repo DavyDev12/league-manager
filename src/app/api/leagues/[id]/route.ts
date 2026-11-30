@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getUserFromToken } from '@/lib/auth';
-import { getDb, logAudit, type League, type LeagueStatus } from '@/lib/db';
+import { getDb, dbExec, logAudit, type League, type LeagueStatus } from '@/lib/db';
 
 const updateLeagueSchema = z.object({
  name: z.string().min(2).optional(),
@@ -112,7 +112,7 @@ export async function PATCH(
  if (fields.length > 0) {
  fields.push('updated_at = CURRENT_TIMESTAMP');
  values.push(leagueId);
- await db.execute({ sql: `UPDATE leagues SET ${fields.join(', ')} WHERE id = ?`, args: values as any[] });
+ await dbExec(`UPDATE leagues SET ${fields.join(', ')} WHERE id = ?`, values);
  }
 
  if (validated.sport_ids !== undefined) {

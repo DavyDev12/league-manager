@@ -12,6 +12,13 @@ export function getDb(): Client {
  return db;
 }
 
+// Wrapper que aceita unknown[] como args (resolve incompatibilidade com @libsql/client InArgs)
+export async function dbExec(sql: string, args: unknown[]): Promise<{ rows: any[]; lastInsertRowid?: bigint; changes?: number }> {
+ const client = getDb();
+ const result = await client.execute({ sql, args: args as any[] });
+ return result as any;
+}
+
 export async function initDatabase(): Promise<void> {
  const db = getDb();
 
