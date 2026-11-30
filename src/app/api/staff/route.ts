@@ -22,7 +22,7 @@ export async function GET(request: NextRequest) {
  const token = request.headers.get('authorization')?.replace('Bearer ', '');
  if (!token) return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
 
- const user = getUserFromToken(token);
+ const user = await getUserFromToken(token);
  if (!user) return NextResponse.json({ error: 'Token inválido ou usuário suspenso' }, { status: 401 });
 
  const url = request.nextUrl;
@@ -38,7 +38,7 @@ export async function GET(request: NextRequest) {
  let params: unknown[] = [];
 
  if (user.role === 'admin_liga') {
- if (leagueId && !userHasLeagueAccess(user.id, leagueId)) {
+ if (leagueId && !(await userHasLeagueAccess(user.id, leagueId))) {
  return NextResponse.json({ error: 'Acesso negado a esta liga' }, { status: 403 });
  }
  if (!leagueId) {
@@ -77,7 +77,7 @@ export async function GET(request: NextRequest) {
  const query = `SELECT s.*, t.name as team_name, l.name as league_name FROM staff s LEFT JOIN teams t ON t.id = s.team_id LEFT JOIN leagues l ON l.id = s.league_id ${where} ORDER BY s.category, s.role, s.name ASC`;
  const countQuery = `SELECT COUNT(*) as count FROM staff s ${where}`;
 
- const result = paginate<Staff & { team_name: string; league_name: string }>(query, countQuery, params, page, pageSize);
+ const result = await paginate<Staff & { team_name: string; league_name: string }>(query, countQuery, params, page, pageSize);
 
  return NextResponse.json(result);
 }
@@ -86,18 +86,17 @@ export async function POST(request: NextRequest) {
  const token = request.headers.get('authorization')?.replace('Bearer ', '');
  if (!token) return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
 
- const user = getUserFromToken(token);
+ const user = await getUserFromToken(token);
  if (!user) return NextResponse.json({ error: 'Token inválido ou usuário suspenso' }, { status: 401 });
 
  try {
  const body = await request.json();
  const validated = createStaffSchema.parse(body);
 
- if (user.role === 'admin_liga' && !userHasLeagueAccess(user.id, validated.league_id)) {
+ if (user.role === 'admin_liga' && !(await userHasLeagueAccess(user.id, validated.league_id))) {
  return NextResponse.json({ error: 'Acesso negado a esta liga' }, { status: 403 });
  }
 
- // Validar role conforme categoria
  if (validated.category === 'dirigente' && !DIRIGENTE_ROLES.includes(validated.role)) {
  return NextResponse.json({ error: `Função inválida para dirigente. Opções: ${DIRIGENTE_ROLES.join(', ')}` }, { status: 400 });
  }
@@ -107,30 +106,24 @@ export async function POST(request: NextRequest) {
 
  const db = getDb();
 
- // Verificar equipe pertence à liga
- const team = db.prepare('SELECT id, league_id, status FROM teams WHERE id = ?').get(validated.team_id) as { id: number; league_id: number; status: string } | undefined;
+ const teamResult = await db.execute({ sql: 'SELECT id, league_id, status FROM teams WHERE id = ?', args: [validated.team_id] });
+ const team = teamResult.rows[0] as unknown as { id: number; league_id: number; status: string } | undefined;
  if (!team) return NextResponse.json({ error: 'Equipe não encontrada' }, { status: 400 });
  if (team.league_id !== validated.league_id) return NextResponse.json({ error: 'Equipe não pertence a esta liga' }, { status: 400 });
 
- const result = db.prepare(`
- INSERT INTO staff (name, team_id, league_id, category, role, start_date, end_date, phone, email)
- VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
- `).run(
- validated.name.trim(),
- validated.team_id,
- validated.league_id,
- validated.category,
- validated.role,
- validated.start_date || null,
- validated.end_date || null,
- validated.phone || null,
- validated.email || null
- );
+ const result = await db.execute({
+ sql: `INSERT INTO staff (name, team_id, league_id, category, role, start_date, end_date, phone, email) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+ args: [
+ validated.name.trim(), validated.team_id, validated.league_id, validated.category, validated.role,
+ validated.start_date || null, validated.end_date || null, validated.phone || null, validated.email || null,
+ ],
+ });
 
  const staffId = Number(result.lastInsertRowid);
- const staff = db.prepare('SELECT * FROM staff WHERE id = ?').get(staffId) as Staff;
+ const staffResult = await db.execute({ sql: 'SELECT * FROM staff WHERE id = ?', args: [staffId] });
+ const staff = staffResult.rows[0] as unknown as Staff;
 
- logAudit(user.id, 'CREATE_STAFF', 'staff', staffId, `Created ${validated.category}/${validated.role}: ${staff.name} for team ${validated.team_id}`, request.headers.get('x-forwarded-for'));
+ await logAudit(user.id, 'CREATE_STAFF', 'staff', staffId, `Created ${validated.category}/${validated.role}: ${staff.name} for team ${validated.team_id}`, request.headers.get('x-forwarded-for'));
 
  return NextResponse.json({ staff }, { status: 201 });
  } catch (error) {

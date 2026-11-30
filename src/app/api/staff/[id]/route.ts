@@ -23,24 +23,22 @@ export async function GET(
  const token = request.headers.get('authorization')?.replace('Bearer ', '');
  if (!token) return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
 
- const user = getUserFromToken(token);
+ const user = await getUserFromToken(token);
  if (!user) return NextResponse.json({ error: 'Token inválido ou usuário suspenso' }, { status: 401 });
 
  const staffId = parseInt(params.id);
  if (isNaN(staffId)) return NextResponse.json({ error: 'ID inválido' }, { status: 400 });
 
  const db = getDb();
- const staff = db.prepare(`
- SELECT s.*, t.name as team_name, l.name as league_name
- FROM staff s
- LEFT JOIN teams t ON t.id = s.team_id
- LEFT JOIN leagues l ON l.id = s.league_id
- WHERE s.id = ?
- `).get(staffId) as (Staff & { team_name: string; league_name: string }) | undefined;
+ const staffResult = await db.execute({
+ sql: `SELECT s.*, t.name as team_name, l.name as league_name FROM staff s LEFT JOIN teams t ON t.id = s.team_id LEFT JOIN leagues l ON l.id = s.league_id WHERE s.id = ?`,
+ args: [staffId],
+ });
+ const staff = staffResult.rows[0] as unknown as (Staff & { team_name: string; league_name: string }) | undefined;
 
  if (!staff) return NextResponse.json({ error: 'Membro não encontrado' }, { status: 404 });
 
- if (user.role === 'admin_liga' && !userHasLeagueAccess(user.id, staff.league_id)) {
+ if (user.role === 'admin_liga' && !(await userHasLeagueAccess(user.id, staff.league_id))) {
  return NextResponse.json({ error: 'Acesso negado a esta liga' }, { status: 403 });
  }
 
@@ -54,7 +52,7 @@ export async function PATCH(
  const token = request.headers.get('authorization')?.replace('Bearer ', '');
  if (!token) return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
 
- const user = getUserFromToken(token);
+ const user = await getUserFromToken(token);
  if (!user) return NextResponse.json({ error: 'Token inválido ou usuário suspenso' }, { status: 401 });
 
  const staffId = parseInt(params.id);
@@ -66,14 +64,14 @@ export async function PATCH(
 
  const db = getDb();
 
- const existing = db.prepare('SELECT * FROM staff WHERE id = ?').get(staffId) as Staff | undefined;
+ const existingResult = await db.execute({ sql: 'SELECT * FROM staff WHERE id = ?', args: [staffId] });
+ const existing = existingResult.rows[0] as unknown as Staff | undefined;
  if (!existing) return NextResponse.json({ error: 'Membro não encontrado' }, { status: 404 });
 
- if (user.role === 'admin_liga' && !userHasLeagueAccess(user.id, existing.league_id)) {
+ if (user.role === 'admin_liga' && !(await userHasLeagueAccess(user.id, existing.league_id))) {
  return NextResponse.json({ error: 'Acesso negado a esta liga' }, { status: 403 });
  }
 
- // Se mudou role, validar conforme categoria existente
  if (validated.role) {
  if (existing.category === 'dirigente' && !DIRIGENTE_ROLES.includes(validated.role)) {
  return NextResponse.json({ error: `Função inválida para dirigente. Opções: ${DIRIGENTE_ROLES.join(', ')}` }, { status: 400 });
@@ -83,18 +81,12 @@ export async function PATCH(
  }
  }
 
- // Build dynamic UPDATE
  const fields: string[] = [];
  const values: unknown[] = [];
 
  const fieldMap: Record<string, string> = {
- name: 'name',
- role: 'role',
- start_date: 'start_date',
- end_date: 'end_date',
- phone: 'phone',
- email: 'email',
- status: 'status',
+ name: 'name', role: 'role', start_date: 'start_date',
+ end_date: 'end_date', phone: 'phone', email: 'email', status: 'status',
  };
 
  for (const [key, col] of Object.entries(fieldMap)) {
@@ -107,12 +99,13 @@ export async function PATCH(
  if (fields.length > 0) {
  fields.push('updated_at = CURRENT_TIMESTAMP');
  values.push(staffId);
- db.prepare(`UPDATE staff SET ${fields.join(', ')} WHERE id = ?`).run(...values);
+ await db.execute({ sql: `UPDATE staff SET ${fields.join(', ')} WHERE id = ?`, args: values });
  }
 
- const updated = db.prepare('SELECT * FROM staff WHERE id = ?').get(staffId) as Staff;
+ const updatedResult = await db.execute({ sql: 'SELECT * FROM staff WHERE id = ?', args: [staffId] });
+ const updated = updatedResult.rows[0] as unknown as Staff;
 
- logAudit(user.id, 'UPDATE_STAFF', 'staff', staffId, `Updated ${updated.category}/${updated.role}: ${updated.name}`, request.headers.get('x-forwarded-for'));
+ await logAudit(user.id, 'UPDATE_STAFF', 'staff', staffId, `Updated ${updated.category}/${updated.role}: ${updated.name}`, request.headers.get('x-forwarded-for'));
 
  return NextResponse.json({ staff: updated });
  } catch (error) {

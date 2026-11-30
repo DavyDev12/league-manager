@@ -21,7 +21,7 @@ export async function GET(request: NextRequest) {
  const token = request.headers.get('authorization')?.replace('Bearer ', '');
  if (!token) return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
 
- const user = getUserFromToken(token);
+ const user = await getUserFromToken(token);
  if (!user) return NextResponse.json({ error: 'Token inválido ou usuário suspenso' }, { status: 401 });
 
  const url = request.nextUrl;
@@ -34,8 +34,7 @@ export async function GET(request: NextRequest) {
 
  const db = getDb();
 
- // Access control
- if (user.role === 'admin_liga' && leagueId && !userHasLeagueAccess(user.id, leagueId)) {
+ if (user.role === 'admin_liga' && leagueId && !(await userHasLeagueAccess(user.id, leagueId))) {
  return NextResponse.json({ error: 'Acesso negado a esta liga' }, { status: 403 });
  }
 
@@ -53,7 +52,8 @@ export async function GET(request: NextRequest) {
  } else if (leagueId) { where.push('t.league_id = ?'); params.push(leagueId); }
  if (where.length) query += ' WHERE ' + where.join(' AND ');
  query += ' ORDER BY l.name, t.name';
- data = db.prepare(query).all(...params) as Record<string, unknown>[];
+ const result = await db.execute({ sql: query, args: params });
+ data = result.rows as unknown as Record<string, unknown>[];
  filename = 'equipes.csv';
  break;
  }
@@ -67,20 +67,29 @@ export async function GET(request: NextRequest) {
  } else if (leagueId) { where.push('a.league_id = ?'); params.push(leagueId); }
  if (where.length) query += ' WHERE ' + where.join(' AND ');
  query += ' ORDER BY l.name, t.name, a.name';
- data = db.prepare(query).all(...params) as Record<string, unknown>[];
+ const result = await db.execute({ sql: query, args: params });
+ data = result.rows as unknown as Record<string, unknown>[];
  filename = 'atletas.csv';
  break;
  }
  case 'standings': {
  if (!competitionId) return NextResponse.json({ error: 'competition_id é obrigatório para relatório de classificação' }, { status: 400 });
- const comp = db.prepare('SELECT * FROM competitions WHERE id = ?').get(competitionId) as Record<string, unknown> | undefined;
+ const compResult = await db.execute({ sql: 'SELECT * FROM competitions WHERE id = ?', args: [competitionId] });
+ const comp = compResult.rows[0] as unknown as Record<string, unknown> | undefined;
  if (!comp) return NextResponse.json({ error: 'Competição não encontrada' }, { status: 404 });
- if (user.role === 'admin_liga' && !userHasLeagueAccess(user.id, comp.league_id as number)) {
+ if (user.role === 'admin_liga' && !(await userHasLeagueAccess(user.id, comp.league_id as number))) {
  return NextResponse.json({ error: 'Acesso negado' }, { status: 403 });
  }
- // Reuse standings logic inline
- const teams = db.prepare(`SELECT tr.team_id, t.name as team_name FROM team_registrations tr JOIN teams t ON t.id = tr.team_id WHERE tr.competition_id = ? AND tr.status = 'approved'`).all(competitionId) as Array<{ team_id: number; team_name: string }>;
- const matches = db.prepare(`SELECT home_team_id, away_team_id, home_score, away_score FROM matches WHERE competition_id = ? AND status = 'finished' AND confirmed_at IS NOT NULL`).all(competitionId) as Array<{ home_team_id: number; away_team_id: number; home_score: number | null; away_score: number | null }>;
+ const teamsResult = await db.execute({
+ sql: `SELECT tr.team_id, t.name as team_name FROM team_registrations tr JOIN teams t ON t.id = tr.team_id WHERE tr.competition_id = ? AND tr.status = 'approved'`,
+ args: [competitionId],
+ });
+ const teams = teamsResult.rows as unknown as Array<{ team_id: number; team_name: string }>;
+ const matchesResult = await db.execute({
+ sql: `SELECT home_team_id, away_team_id, home_score, away_score FROM matches WHERE competition_id = ? AND status = 'finished' AND confirmed_at IS NOT NULL`,
+ args: [competitionId],
+ });
+ const matches = matchesResult.rows as unknown as Array<{ home_team_id: number; away_team_id: number; home_score: number | null; away_score: number | null }>;
  const pw = (comp.points_win as number) || 3;
  const pd = (comp.points_draw as number) || 1;
  const pl = (comp.points_loss as number) || 0;
@@ -98,37 +107,43 @@ export async function GET(request: NextRequest) {
  }
  case 'matches': {
  if (!competitionId) return NextResponse.json({ error: 'competition_id é obrigatório' }, { status: 400 });
- const comp = db.prepare('SELECT league_id FROM competitions WHERE id = ?').get(competitionId) as { league_id: number } | undefined;
+ const compResult = await db.execute({ sql: 'SELECT league_id FROM competitions WHERE id = ?', args: [competitionId] });
+ const comp = compResult.rows[0] as unknown as { league_id: number } | undefined;
  if (!comp) return NextResponse.json({ error: 'Competição não encontrada' }, { status: 404 });
- if (user.role === 'admin_liga' && !userHasLeagueAccess(user.id, comp.league_id)) {
+ if (user.role === 'admin_liga' && !(await userHasLeagueAccess(user.id, comp.league_id))) {
  return NextResponse.json({ error: 'Acesso negado' }, { status: 403 });
  }
- data = db.prepare(`
- SELECT m.round, ht.name as mandante, at.name as visitante, m.home_score, m.away_score, m.match_date, m.status, m.venue
+ const result = await db.execute({
+ sql: `SELECT m.round, ht.name as mandante, at.name as visitante, m.home_score, m.away_score, m.match_date, m.status, m.venue
  FROM matches m
  JOIN teams ht ON ht.id = m.home_team_id
  JOIN teams at ON at.id = m.away_team_id
  WHERE m.competition_id = ?
- ORDER BY m.match_date, m.round
- `).all(competitionId) as Record<string, unknown>[];
+ ORDER BY m.match_date, m.round`,
+ args: [competitionId],
+ });
+ data = result.rows as unknown as Record<string, unknown>[];
  filename = `partidas_${competitionId}.csv`;
  break;
  }
  case 'disciplinary': {
  if (!competitionId) return NextResponse.json({ error: 'competition_id é obrigatório' }, { status: 400 });
- const comp = db.prepare('SELECT league_id FROM competitions WHERE id = ?').get(competitionId) as { league_id: number } | undefined;
+ const compResult = await db.execute({ sql: 'SELECT league_id FROM competitions WHERE id = ?', args: [competitionId] });
+ const comp = compResult.rows[0] as unknown as { league_id: number } | undefined;
  if (!comp) return NextResponse.json({ error: 'Competição não encontrada' }, { status: 404 });
- if (user.role === 'admin_liga' && !userHasLeagueAccess(user.id, comp.league_id)) {
+ if (user.role === 'admin_liga' && !(await userHasLeagueAccess(user.id, comp.league_id))) {
  return NextResponse.json({ error: 'Acesso negado' }, { status: 403 });
  }
- data = db.prepare(`
- SELECT a.name as atleta, t.name as equipe, dr.record_type as tipo, dr.description as descricao, dr.suspension_matches as jogos_suspensao, dr.issued_at as data
+ const result = await db.execute({
+ sql: `SELECT a.name as atleta, t.name as equipe, dr.record_type as tipo, dr.description as descricao, dr.suspension_matches as jogos_suspensao, dr.issued_at as data
  FROM disciplinary_records dr
  JOIN athletes a ON a.id = dr.athlete_id
  LEFT JOIN teams t ON t.id = a.team_id
  WHERE dr.competition_id = ?
- ORDER BY dr.issued_at DESC
- `).all(competitionId) as Record<string, unknown>[];
+ ORDER BY dr.issued_at DESC`,
+ args: [competitionId],
+ });
+ data = result.rows as unknown as Record<string, unknown>[];
  filename = `disciplina_${competitionId}.csv`;
  break;
  }
@@ -141,7 +156,8 @@ export async function GET(request: NextRequest) {
  if (dateTo) { where.push('al.created_at <= ?'); params.push(dateTo + 'T23:59:59'); }
  if (where.length) query += ' WHERE ' + where.join(' AND ');
  query += ' ORDER BY al.created_at DESC LIMIT 5000';
- data = db.prepare(query).all(...params) as Record<string, unknown>[];
+ const result = await db.execute({ sql: query, args: params });
+ data = result.rows as unknown as Record<string, unknown>[];
  filename = 'auditoria.csv';
  break;
  }
