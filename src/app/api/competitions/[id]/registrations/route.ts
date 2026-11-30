@@ -61,7 +61,7 @@ export async function GET(
  JOIN teams t ON t.id = tr.team_id
  WHERE ${whereClause}
  ORDER BY a.name`,
- args: queryParams,
+ args: queryParams as any[],
  });
 
  return NextResponse.json({ athletes: athletesResult.rows });

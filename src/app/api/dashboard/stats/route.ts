@@ -45,11 +45,12 @@ export async function GET(request: NextRequest) {
  }
 
  const placeholders = leagueIds.map(() => '?').join(',');
+ const idsArgs = [...leagueIds] as any[];
 
- const teamsTotal = Number((await db.execute({ sql: `SELECT COUNT(*) as c FROM teams WHERE league_id IN (${placeholders})`, args: [...leagueIds] })).rows[0]?.c ?? 0);
- const athletesTotal = Number((await db.execute({ sql: `SELECT COUNT(*) as c FROM athletes WHERE league_id IN (${placeholders})`, args: [...leagueIds] })).rows[0]?.c ?? 0);
- const competitionsOngoing = Number((await db.execute({ sql: `SELECT COUNT(*) as c FROM competitions WHERE league_id IN (${placeholders}) AND status = 'ongoing'`, args: [...leagueIds] })).rows[0]?.c ?? 0);
- const upcomingMatches = Number((await db.execute({ sql: `SELECT COUNT(*) as c FROM matches m JOIN competitions c ON c.id = m.competition_id WHERE c.league_id IN (${placeholders}) AND m.status = 'scheduled'`, args: [...leagueIds] })).rows[0]?.c ?? 0);
+ const teamsTotal = Number((await db.execute({ sql: `SELECT COUNT(*) as c FROM teams WHERE league_id IN (${placeholders})`, args: idsArgs })).rows[0]?.c ?? 0);
+ const athletesTotal = Number((await db.execute({ sql: `SELECT COUNT(*) as c FROM athletes WHERE league_id IN (${placeholders})`, args: idsArgs })).rows[0]?.c ?? 0);
+ const competitionsOngoing = Number((await db.execute({ sql: `SELECT COUNT(*) as c FROM competitions WHERE league_id IN (${placeholders}) AND status = 'ongoing'`, args: idsArgs })).rows[0]?.c ?? 0);
+ const upcomingMatches = Number((await db.execute({ sql: `SELECT COUNT(*) as c FROM matches m JOIN competitions c ON c.id = m.competition_id WHERE c.league_id IN (${placeholders}) AND m.status = 'scheduled'`, args: idsArgs })).rows[0]?.c ?? 0);
 
  const recentActivityResult = await db.execute({
  sql: `SELECT al.*, u.name as user_name FROM audit_logs al LEFT JOIN users u ON u.id = al.user_id WHERE al.entity_type IN ('team', 'athlete', 'competition', 'match', 'transfer', 'league_user') ORDER BY al.created_at DESC LIMIT 10`,
