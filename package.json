@@ -13,7 +13,7 @@
     "react-dom": "^18.2.0",
     "bcryptjs": "^2.4.3",
     "jsonwebtoken": "^9.0.2",
-    "better-sqlite3": "^9.4.3",
+    "@libsql/client": "^0.14.0",
     "zod": "^3.22.4"
   },
   "devDependencies": {
