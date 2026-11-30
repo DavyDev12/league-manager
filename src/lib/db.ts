@@ -2,12 +2,16 @@ import { createClient, type Client } from '@libsql/client';
 import bcrypt from 'bcryptjs';
 
 const dbUrl = process.env.DATABASE_URL || 'file:./data/league.db';
+const dbAuthToken = process.env.TURSO_AUTH_TOKEN;
 
 let db: Client;
 
 export function getDb(): Client {
  if (!db) {
- db = createClient({ url: dbUrl });
+ db = createClient({
+ url: dbUrl,
+ ...(dbAuthToken ? { authToken: dbAuthToken } : {}),
+ });
  }
  return db;
 }
