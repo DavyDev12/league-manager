@@ -35,18 +35,19 @@ async function main() {
   const db = createClient({ url: dbUrl });
 
   // Verifica se já existe superadmin com esse email
+  const normalizedEmail = email!.toLowerCase().trim();
   const existing = await db.execute({
     sql: 'SELECT id, email, role FROM users WHERE email = ?',
-    args: [email.toLowerCase().trim()],
+    args: [normalizedEmail],
   });
 
-  const hash = bcrypt.hashSync(password, 12);
+  const hash = bcrypt.hashSync(password!, 12);
 
   if (existing.rows.length > 0) {
     // Atualiza usuário existente para superadmin
     await db.execute({
       sql: "UPDATE users SET role = 'superadmin', status = 'active', password_hash = ? WHERE email = ?",
-      args: [hash, email.toLowerCase().trim()],
+      args: [hash, normalizedEmail],
     });
     console.log(`✅ Usuário ${email} atualizado para superadmin`);
   } else {
