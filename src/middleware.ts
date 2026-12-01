@@ -1,30 +1,45 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
+import { verifyToken } from './lib/auth-utils';
 
-const protectedRoutes = ['/dashboard'];
-const authRoutes = ['/login'];
+const PROTECTED_PREFIXES = ['/dashboard'];
+const AUTH_ROUTES = ['/login'];
+const COOKIE_NAME = 'lm_token';
 
 export function middleware(request: NextRequest) {
- // ⚠️ AUTH DISABLED FOR DEMO - Restore before production
- // Original auth logic commented out below
- /*
- const { pathname } = request.nextUrl;
- const token = request.cookies.get('token')?.value;
- const isProtectedRoute = protectedRoutes.some((route) => pathname.startsWith(route));
- const isAuthRoute = authRoutes.some((route) => pathname.startsWith(route));
- if (isProtectedRoute && !token) {
- const loginUrl = new URL('/login', request.url);
- loginUrl.searchParams.set('redirect', pathname);
- return NextResponse.redirect(loginUrl);
- }
- if (isAuthRoute && token) {
- return NextResponse.redirect(new URL('/dashboard', request.url));
- }
- */
+  const { pathname } = request.nextUrl;
+  const token = request.cookies.get(COOKIE_NAME)?.value;
 
- return NextResponse.next();
+  const isProtected = PROTECTED_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+  const isAuthRoute = AUTH_ROUTES.some((route) => pathname === route);
+
+  if (isProtected && !token) {
+    const loginUrl = new URL('/login', request.url);
+    loginUrl.searchParams.set('redirect', pathname);
+    return NextResponse.redirect(loginUrl);
+  }
+
+  if (isProtected && token) {
+    const payload = verifyToken(token);
+    if (!payload) {
+      const loginUrl = new URL('/login', request.url);
+      loginUrl.searchParams.set('redirect', pathname);
+      const response = NextResponse.redirect(loginUrl);
+      response.cookies.delete(COOKIE_NAME);
+      return response;
+    }
+  }
+
+  if (isAuthRoute && token) {
+    const payload = verifyToken(token);
+    if (payload) {
+      return NextResponse.redirect(new URL('/dashboard', request.url));
+    }
+  }
+
+  return NextResponse.next();
 }
 
 export const config = {
- matcher: ['/dashboard/:path*', '/login'],
+  matcher: ['/dashboard/:path*', '/login'],
 };

@@ -1,671 +1,410 @@
-'use client';
+export const dynamic = 'force-dynamic';
 
-import { useEffect, useState } from 'react';
-import { useParams, useRouter } from 'next/navigation';
-import { useAuth } from '../../../layout';
-import { StatusBadge, Modal, EmptyState, showToast, ToastContainer, FormField, ConfirmDialog } from '@/components/ui';
+import { redirect } from 'next/navigation';
+import { getCurrentUser } from '@/lib/auth';
+import { initDatabase, dbExec } from '@/lib/db';
+import Link from 'next/link';
 
-type Competition = {
-  id: number; name: string; league_id: number; sport_id: number | null; season_id: number | null;
-  category: string | null; age_range: string | null; format_type: string; max_teams: number | null;
-  points_win: number; points_draw: number; points_loss: number; tiebreakers: string;
-  regulations: string | null; logo_url: string | null; status: string;
-  start_date: string | null; end_date: string | null; created_at: string; updated_at: string;
-  league_name: string; season_name: string | null; sport_name: string | null;
-};
-
-type TeamReg = {
-  id: number; team_id: number; competition_id: number; group_id: number | null;
-  registered_at: string; approved_by: number | null; approved_at: string | null;
-  status: string; notes: string | null; team_name: string; shield_url: string | null; group_name: string | null;
-};
-
-type StandingRow = {
-  position: number; team_id: number; team_name: string; shield_url: string | null;
-  group_id: number | null; group_name: string | null;
-  played: number; wins: number; draws: number; losses: number;
-  goals_for: number; goals_against: number; goal_difference: number; points: number; win_percentage: number;
-};
-
-type Match = {
-  id: number; competition_id: number; group_id: number | null; phase: string; round: number | null;
-  home_team_id: number; away_team_id: number; match_date: string; venue: string | null;
-  referees: string | null; home_score: number | null; away_score: number | null;
-  status: string; confirmed_at: string | null; notes: string | null;
-  home_team_name: string; away_team_name: string; group_name: string | null;
-};
-
-type StatTopScorer = { athlete_id: number; athlete_name: string; photo_url: string | null; team_name: string; goals: number };
-type Award = { id: number; award_type: string; team_id: number | null; athlete_id: number | null; custom_label: string | null; team_name: string | null; athlete_name: string | null; awarded_at: string };
-
-const TABS = [
-  { key: 'overview', label: 'Visão Geral' },
-  { key: 'teams', label: 'Equipes' },
-  { key: 'standings', label: 'Classificação' },
-  { key: 'matches', label: 'Jogos' },
-  { key: 'stats', label: 'Estatísticas' },
-  { key: 'awards', label: 'Premiações' },
-] as const;
-
-type TabKey = typeof TABS[number]['key'];
-
-export default function CompetitionDetailPage() {
-  const params = useParams();
-  const router = useRouter();
-  const { token } = useAuth();
-  const competitionId = Number(params.id);
-
-  const [tab, setTab] = useState<TabKey>('overview');
-  const [competition, setCompetition] = useState<Competition | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  // Teams tab state
-  const [teams, setTeams] = useState<TeamReg[]>([]);
-  const [regModalOpen, setRegModalOpen] = useState(false);
-  const [regTeamId, setRegTeamId] = useState('');
-  const [availableTeams, setAvailableTeams] = useState<Array<{ id: number; name: string }>>([]);
-  const [savingReg, setSavingReg] = useState(false);
-
-  // Standings tab state
-  const [standings, setStandings] = useState<StandingRow[]>([]);
-  const [groupsStandings, setGroupsStandings] = useState<Record<string, StandingRow[]>>({});
-
-  // Matches tab state
-  const [matches, setMatches] = useState<Match[]>([]);
-  const [fixtureModalOpen, setFixtureModalOpen] = useState(false);
-  const [fixtureDate, setFixtureDate] = useState('');
-  const [fixtureInterval, setFixtureInterval] = useState('7');
-  const [generatingFixtures, setGeneratingFixtures] = useState(false);
-  const [confirmDeleteFixtures, setConfirmDeleteFixtures] = useState(false);
-  const [deletingFixtures, setDeletingFixtures] = useState(false);
-
-  // Stats tab state
-  const [topScorers, setTopScorers] = useState<StatTopScorer[]>([]);
-  const [statsOverview, setStatsOverview] = useState<{ totalMatches: number; totalGoals: number; avgGoalsPerMatch: number; totalTeams: number } | null>(null);
-
-  // Awards tab state
-  const [awards, setAwards] = useState<Award[]>([]);
-  const [awardModalOpen, setAwardModalOpen] = useState(false);
-  const [awardForm, setAwardForm] = useState({ award_type: 'champion', team_id: '', athlete_id: '', custom_label: '' });
-  const [savingAward, setSavingAward] = useState(false);
-
-  useEffect(() => {
-    async function load() {
-      if (!token || !competitionId) return;
-      try {
-        const res = await fetch(`/api/competitions/${competitionId}`, { headers: { Authorization: `Bearer ${token}` } });
-        if (res.ok) {
-          const data = await res.json();
-          setCompetition(data.competition);
-        } else {
-          showToast('Competição não encontrada', 'error');
-          router.push('/dashboard/liga/competitions');
-        }
-      } catch { showToast('Erro ao carregar competição', 'error'); }
-      setLoading(false);
-    }
-    load();
-  }, [token, competitionId, router]);
-
-  // Load tab-specific data
-  useEffect(() => {
-    if (!token || !competitionId) return;
-    const headers = { Authorization: `Bearer ${token}` };
-
-    if (tab === 'teams') {
-      fetch(`/api/competitions/${competitionId}/registrations`, { headers })
-        .then(r => r.json())
-        .then(d => setTeams(d.teams || []))
-        .catch(() => {});
-      // Load available teams for registration
-      fetch(`/api/teams?league_id=${competition?.league_id}&pageSize=100&status=active`, { headers })
-        .then(r => r.json())
-        .then(d => setAvailableTeams((d.data || []).filter((t: { id: number }) => !teams.some(tr => tr.team_id === t.id))))
-        .catch(() => {});
-    }
-
-    if (tab === 'standings') {
-      fetch(`/api/competitions/${competitionId}/standings`, { headers })
-        .then(r => r.json())
-        .then(d => { setStandings(d.standings || []); setGroupsStandings(d.groups || {}); })
-        .catch(() => {});
-    }
-
-    if (tab === 'matches') {
-      fetch(`/api/matches?competition_id=${competitionId}&pageSize=100`, { headers })
-        .then(r => r.json())
-        .then(d => setMatches(d.data || []))
-        .catch(() => {});
-    }
-
-    if (tab === 'stats') {
-      fetch(`/api/competitions/${competitionId}/stats`, { headers })
-        .then(r => r.json())
-        .then(d => { setTopScorers(d.topScorers || []); setStatsOverview(d.overview || null); })
-        .catch(() => {});
-    }
-
-    if (tab === 'awards') {
-      fetch(`/api/competitions/${competitionId}/awards`, { headers })
-        .then(r => r.json())
-        .then(d => setAwards(d.awards || []))
-        .catch(() => {});
-    }
-  }, [tab, token, competitionId, competition?.league_id, teams]);
-
-  async function handleRegisterTeam(e: React.FormEvent) {
-    e.preventDefault();
-    if (!regTeamId) { showToast('Selecione uma equipe', 'error'); return; }
-    setSavingReg(true);
-    try {
-      const res = await fetch(`/api/competitions/${competitionId}/registrations`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ type: 'team', team_id: Number(regTeamId) }),
-      });
-      const data = await res.json();
-      if (!res.ok) { showToast(data.error || 'Erro ao inscrever', 'error'); return; }
-      showToast('Equipe inscrita!');
-      setRegModalOpen(false);
-      setRegTeamId('');
-      // Refresh teams
-      const refreshRes = await fetch(`/api/competitions/${competitionId}/registrations`, { headers: { Authorization: `Bearer ${token}` } });
-      if (refreshRes.ok) { const d = await refreshRes.json(); setTeams(d.teams || []); }
-    } catch { showToast('Erro de conexão', 'error'); }
-    setSavingReg(false);
+export default async function CompetitionDetailPage({
+  params,
+}: {
+  params: Promise<{ id: string }>;
+}) {
+  const user = await getCurrentUser();
+  if (!user || user.role !== 'admin_liga') {
+    redirect('/dashboard');
   }
 
-  async function approveTeam(regId: number, status: 'approved' | 'rejected') {
-    try {
-      const res = await fetch(`/api/competitions/${competitionId}/registrations`, {
-        method: 'PATCH',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ registration_id: regId, status }),
-      });
-      if (res.ok) {
-        showToast(status === 'approved' ? 'Inscrição aprovada!' : 'Inscrição rejeitada.');
-        const refreshRes = await fetch(`/api/competitions/${competitionId}/registrations`, { headers: { Authorization: `Bearer ${token}` } });
-        if (refreshRes.ok) { const d = await refreshRes.json(); setTeams(d.teams || []); }
-      } else {
-        const d = await res.json();
-        showToast(d.error || 'Erro', 'error');
-      }
-    } catch { showToast('Erro de conexão', 'error'); }
+  await initDatabase();
+  const { id } = await params;
+  const compId = Number(id);
+
+  const compResult = await dbExec('SELECT * FROM competitions WHERE id = ?', [compId]);
+  const competition = compResult.rows[0] as Record<string, unknown> | undefined;
+
+  if (!competition) {
+    return (
+      <div className="card text-center py-12">
+        <p className="text-gray-400">Competição não encontrada.</p>
+        <Link href="/dashboard/liga/competitions" className="text-gold-400 hover:text-gold-300 mt-4 inline-block">
+          ← Voltar
+        </Link>
+      </div>
+    );
   }
 
-  async function generateFixtures(e: React.FormEvent) {
-    e.preventDefault();
-    if (!fixtureDate) { showToast('Data inicial é obrigatória', 'error'); return; }
-    setGeneratingFixtures(true);
-    try {
-      const res = await fetch(`/api/competitions/${competitionId}/fixtures`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ start_date: fixtureDate, round_interval_days: Number(fixtureInterval) }),
-      });
-      const data = await res.json();
-      if (!res.ok) { showToast(data.error || 'Erro ao gerar confrontos', 'error'); return; }
-      showToast(`${data.generated} partidas geradas!`);
-      setFixtureModalOpen(false);
-      // Refresh matches
-      const refreshRes = await fetch(`/api/matches?competition_id=${competitionId}&pageSize=100`, { headers: { Authorization: `Bearer ${token}` } });
-      if (refreshRes.ok) { const d = await refreshRes.json(); setMatches(d.data || []); }
-    } catch { showToast('Erro de conexão', 'error'); }
-    setGeneratingFixtures(false);
-  }
+  // Fetch related data for tabs
+  const [teamsResult, standingsResult, matchesResult, statsResult, awardsResult] = await Promise.all([
+    dbExec(
+      `SELECT ct.*, t.name as team_name, t.logo_url
+       FROM competition_teams ct
+       JOIN teams t ON ct.team_id = t.id
+       WHERE ct.competition_id = ?
+       ORDER BY t.name`,
+      [compId]
+    ),
+    dbExec(
+      `SELECT t.name as team_name, t.id as team_id,
+              COUNT(m.id) as played,
+              SUM(CASE WHEN m.home_team_id = t.id AND m.home_score > m.away_score THEN 1
+                       WHEN m.away_team_id = t.id AND m.away_score > m.home_score THEN 1
+                       ELSE 0 END) as wins,
+              SUM(CASE WHEN m.home_score = m.away_score THEN 1 ELSE 0 END) as draws,
+              SUM(CASE WHEN m.home_team_id = t.id AND m.home_score < m.away_score THEN 1
+                       WHEN m.away_team_id = t.id AND m.away_score < m.home_score THEN 1
+                       ELSE 0 END) as losses
+       FROM competition_teams ct
+       JOIN teams t ON ct.team_id = t.id
+       LEFT JOIN matches m ON (m.home_team_id = t.id OR m.away_team_id = t.id) AND m.competition_id = ? AND m.status = 'finished'
+       WHERE ct.competition_id = ? AND ct.status = 'aprovada'
+       GROUP BY t.id, t.name
+       ORDER BY wins DESC, draws DESC`,
+      [compId, compId]
+    ),
+    dbExec(
+      `SELECT m.*, ht.name as home_team_name, at.name as away_team_name
+       FROM matches m
+       JOIN teams ht ON m.home_team_id = ht.id
+       JOIN teams at ON m.away_team_id = at.id
+       WHERE m.competition_id = ?
+       ORDER BY m.match_date ASC, m.round ASC`,
+      [compId]
+    ),
+    dbExec(
+      `SELECT a.full_name, t.name as team_name, COUNT(me.id) as goals
+       FROM match_events me
+       JOIN athletes a ON me.athlete_id = a.id
+       JOIN teams t ON me.team_id = t.id
+       JOIN matches m ON me.match_id = m.id
+       WHERE m.competition_id = ? AND me.event_type IN ('goal', 'penalty_goal')
+       GROUP BY a.id, a.full_name, t.name
+       ORDER BY goals DESC
+       LIMIT 10`,
+      [compId]
+    ),
+    dbExec(
+      `SELECT aw.*, t.name as team_name, a.full_name as athlete_name
+       FROM awards aw
+       LEFT JOIN teams t ON aw.recipient_team_id = t.id
+       LEFT JOIN athletes a ON aw.recipient_athlete_id = a.id
+       WHERE aw.competition_id = ?
+       ORDER BY aw.awarded_at DESC`,
+      [compId]
+    ),
+  ]);
 
-  async function deleteFixtures() {
-    setDeletingFixtures(true);
-    try {
-      const res = await fetch(`/api/competitions/${competitionId}/fixtures`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.ok) {
-        showToast('Confrontos removidos!');
-        setMatches([]);
-        setConfirmDeleteFixtures(false);
-      } else {
-        const d = await res.json();
-        showToast(d.error || 'Erro', 'error');
-      }
-    } catch { showToast('Erro de conexão', 'error'); }
-    setDeletingFixtures(false);
-  }
-
-  async function handleCreateAward(e: React.FormEvent) {
-    e.preventDefault();
-    setSavingAward(true);
-    try {
-      const payload: Record<string, unknown> = { award_type: awardForm.award_type };
-      if (awardForm.team_id) payload.team_id = Number(awardForm.team_id);
-      if (awardForm.athlete_id) payload.athlete_id = Number(awardForm.athlete_id);
-      if (awardForm.custom_label) payload.custom_label = awardForm.custom_label;
-
-      const res = await fetch(`/api/competitions/${competitionId}/awards`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json();
-      if (!res.ok) { showToast(data.error || 'Erro ao criar premiação', 'error'); return; }
-      showToast('Premiação criada!');
-      setAwardModalOpen(false);
-      setAwardForm({ award_type: 'champion', team_id: '', athlete_id: '', custom_label: '' });
-      const refreshRes = await fetch(`/api/competitions/${competitionId}/awards`, { headers: { Authorization: `Bearer ${token}` } });
-      if (refreshRes.ok) { const d = await refreshRes.json(); setAwards(d.awards || []); }
-    } catch { showToast('Erro de conexão', 'error'); }
-    setSavingAward(false);
-  }
-
-  if (loading) return <div className="text-center py-12 text-slate-400">Carregando competição...</div>;
-  if (!competition) return null;
-
-  const FORMAT_LABELS: Record<string, string> = {
-    round_robin: 'Pontos Corridos', groups_knockout: 'Grupos + Mata-Mata',
-    knockout: 'Mata-Mata', double_knockout: 'Ida e Volta', friendly: 'Amistoso',
+  const statusLabels: Record<string, string> = {
+    planejamento: 'Planejamento',
+    inscricoes_abertas: 'Inscrições Abertas',
+    em_andamento: 'Em Andamento',
+    pausada: 'Pausada',
+    finalizada: 'Finalizada',
+    cancelada: 'Cancelada',
   };
 
-  const AWARD_LABELS: Record<string, string> = {
-    champion: '🏆 Campeão', runner_up: '🥈 Vice-Campeão', third_place: '🥉 Terceiro Lugar',
-    top_scorer: '⚽ Artilheiro', best_player: '⭐ Melhor Jogador',
-    best_goalkeeper: '🧤 Melhor Goleiro', fair_play: '🤝 Fair Play', custom: '🎖️ Personalizada',
+  const formatLabels: Record<string, string> = {
+    pontos_corridos: 'Pontos Corridos',
+    mata_mata: 'Mata-Mata',
+    hibrido: 'Híbrido',
+  };
+
+  const awardLabels: Record<string, string> = {
+    campeao: '🏆 Campeão',
+    vice_campeao: '🥈 Vice-Campeão',
+    terceiro_lugar: '🥉 Terceiro Lugar',
+    artilheiro: '⚽ Artilheiro',
+    melhor_goleiro: '🧤 Melhor Goleiro',
+    melhor_defensor: '🛡️ Melhor Defensor',
+    fair_play: '🤝 Fair Play',
+    revelacao: '⭐ Revelação',
   };
 
   return (
     <div className="space-y-6">
-      <ToastContainer />
-
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="flex items-center justify-between">
         <div>
-          <button onClick={() => router.push('/dashboard/liga/competitions')} className="text-sm text-slate-500 hover:text-slate-300 mb-2 transition-colors">← Voltar</button>
-          <h1 className="text-2xl font-bold text-white">{competition.name}</h1>
-          <p className="text-slate-400 mt-1">
-            {competition.sport_name && <span className="mr-3">{competition.sport_name}</span>}
-            {competition.category && <span className="mr-3">• {competition.category}</span>}
-            <StatusBadge status={competition.status} />
+          <Link href="/dashboard/liga/competitions" className="text-gray-400 hover:text-white text-sm mb-2 inline-block">
+            ← Voltar
+          </Link>
+          <h1 className="text-2xl font-bold text-white">{competition.name as string}</h1>
+          <p className="text-gray-400">
+            {competition.season as string} • {formatLabels[competition.format as string] || String(competition.format)} •{' '}
+            <span className="text-gold-400">{statusLabels[competition.status as string] || String(competition.status)}</span>
           </p>
         </div>
-        <div className="text-right text-sm text-slate-500">
-          {competition.start_date && <div>Início: {new Date(competition.start_date).toLocaleDateString('pt-BR')}</div>}
-          {competition.end_date && <div>Término: {new Date(competition.end_date).toLocaleDateString('pt-BR')}</div>}
-        </div>
+        <button className="btn-secondary text-sm">Editar</button>
       </div>
 
       {/* Tabs */}
-      <div className="flex overflow-x-auto border-b border-slate-800 gap-1">
-        {TABS.map(t => (
-          <button
-            key={t.key}
-            onClick={() => setTab(t.key)}
-            className={`px-4 py-3 text-sm font-medium whitespace-nowrap border-b-2 transition-colors ${
-              tab === t.key
-                ? 'border-pitch-500 text-pitch-400'
-                : 'border-transparent text-slate-400 hover:text-white hover:border-slate-700'
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
+      <div className="border-b border-navy-700">
+        <nav className="flex gap-6 overflow-x-auto">
+          {['Visão Geral', 'Equipes', 'Classificação', 'Jogos', 'Estatísticas', 'Premiações'].map((tab, i) => (
+            <button
+              key={tab}
+              className={`pb-3 px-1 text-sm font-medium whitespace-nowrap transition-colors ${
+                i === 0 ? 'text-gold-400 border-b-2 border-gold-400' : 'text-gray-400 hover:text-white'
+              }`}
+            >
+              {tab}
+            </button>
+          ))}
+        </nav>
       </div>
 
-      {/* Tab Content */}
-      {tab === 'overview' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          <div className="card">
-            <p className="text-sm text-slate-400 mb-1">Formato</p>
-            <p className="text-lg font-semibold text-white">{FORMAT_LABELS[competition.format_type] || competition.format_type}</p>
-          </div>
-          <div className="card">
-            <p className="text-sm text-slate-400 mb-1">Equipes Inscritas</p>
-            <p className="text-lg font-semibold text-white">{teams.length}{competition.max_teams ? ` / ${competition.max_teams}` : ''}</p>
-          </div>
-          <div className="card">
-            <p className="text-sm text-slate-400 mb-1">Partidas</p>
-            <p className="text-lg font-semibold text-white">{matches.length}</p>
-          </div>
-          <div className="card">
-            <p className="text-sm text-slate-400 mb-1">Pontuação</p>
-            <p className="text-white">V: {competition.points_win} • E: {competition.points_draw} • D: {competition.points_loss}</p>
-          </div>
-          <div className="card">
-            <p className="text-sm text-slate-400 mb-1">Liga</p>
-            <p className="text-white">{competition.league_name}</p>
-          </div>
-          <div className="card">
-            <p className="text-sm text-slate-400 mb-1">Temporada</p>
-            <p className="text-white">{competition.season_name || '—'}</p>
-          </div>
-          {competition.regulations && (
-            <div className="card md:col-span-2 lg:col-span-3">
-              <p className="text-sm text-slate-400 mb-2">Regulamento</p>
-              <p className="text-slate-300 whitespace-pre-wrap text-sm">{competition.regulations}</p>
+      {/* Tab Content - Visão Geral (default) */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="card lg:col-span-2">
+          <h2 className="text-lg font-semibold text-white mb-4">Regulamento</h2>
+          {(competition.regulations as string) ? (
+            <div className="prose prose-invert max-w-none text-gray-300 text-sm whitespace-pre-wrap">
+              {competition.regulations as string}
             </div>
+          ) : (
+            <p className="text-gray-500">Nenhum regulamento definido.</p>
           )}
         </div>
-      )}
 
-      {tab === 'teams' && (
         <div className="space-y-4">
-          <div className="flex justify-end">
-            <button onClick={() => setRegModalOpen(true)} className="btn-primary px-4 py-2 text-sm">+ Inscrever Equipe</button>
+          <div className="card">
+            <h3 className="text-sm font-semibold text-gray-400 uppercase tracking-wider mb-3">Configuração</h3>
+            <div className="space-y-2 text-sm">
+              <div className="flex justify-between">
+                <span className="text-gray-500">Vitória</span>
+                <span className="text-white font-mono">{competition.points_win as number} pts</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-gray-500">Empate</span>
+                <span className="text-white font-mono">{competition.points_draw as number} pts</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-gray-500">Derrota</span>
+                <span className="text-white font-mono">{competition.points_loss as number} pts</span>
+              </div>
+            </div>
           </div>
-          {teams.length === 0 ? (
-            <EmptyState message="Nenhuma equipe inscrita" action={() => setRegModalOpen(true)} actionLabel="Inscrever primeira equipe" />
-          ) : (
-            <div className="card overflow-x-auto">
-              <table className="w-full text-sm text-left">
-                <thead className="text-slate-400 border-b border-slate-700">
-                  <tr>
-                    <th className="pb-3 pr-4">Equipe</th>
-                    <th className="pb-3 pr-4">Grupo</th>
-                    <th className="pb-3 pr-4">Inscrita em</th>
-                    <th className="pb-3 pr-4">Status</th>
-                    <th className="pb-3">Ações</th>
+
+          <div className="card">
+            <h3 className="text-sm font-semibold text-gray-400 uppercase tracking-wider mb-3">Período</h3>
+            <div className="space-y-2 text-sm">
+              <div className="flex justify-between">
+                <span className="text-gray-500">Início</span>
+                <span className="text-white">
+                  {competition.start_date ? new Date(competition.start_date as string).toLocaleDateString('pt-BR') : '-'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-gray-500">Fim</span>
+                <span className="text-white">
+                  {competition.end_date ? new Date(competition.end_date as string).toLocaleDateString('pt-BR') : '-'}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="card">
+            <h3 className="text-sm font-semibold text-gray-400 uppercase tracking-wider mb-3">Resumo</h3>
+            <div className="space-y-2 text-sm">
+              <div className="flex justify-between">
+                <span className="text-gray-500">Equipes inscritas</span>
+                <span className="text-white">{teamsResult.rows.length}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-gray-500">Jogos realizados</span>
+                <span className="text-white">
+                  {(matchesResult.rows as Array<{ status: string }>).filter((m) => m.status === 'finished').length}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-gray-500">Prêmios</span>
+                <span className="text-white">{awardsResult.rows.length}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Equipes Section */}
+      <div className="card">
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="text-lg font-semibold text-white">Equipes Inscritas</h2>
+          <button className="btn-secondary text-xs">Gerenciar Inscrições</button>
+        </div>
+        {teamsResult.rows.length === 0 ? (
+          <p className="text-gray-500 text-center py-6">Nenhuma equipe inscrita.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-navy-700 bg-navy-800/50">
+                  <th className="text-left py-3 px-4 text-gray-400 font-medium">Equipe</th>
+                  <th className="text-left py-3 px-4 text-gray-400 font-medium">Grupo</th>
+                  <th className="text-left py-3 px-4 text-gray-400 font-medium">Status</th>
+                  <th className="text-left py-3 px-4 text-gray-400 font-medium">Inscrito em</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(teamsResult.rows as Array<{ team_name: string; group_name: string | null; status: string; registered_at: string }>).map((team, i) => (
+                  <tr key={i} className="border-b border-navy-800 last:border-0">
+                    <td className="py-3 px-4 text-white font-medium">{team.team_name}</td>
+                    <td className="py-3 px-4 text-gray-300">{team.group_name || '-'}</td>
+                    <td className="py-3 px-4">
+                      <span className={`px-2 py-1 rounded text-xs font-medium border ${
+                        team.status === 'aprovada' ? 'bg-green-900/50 text-green-400 border-green-700' :
+                        team.status === 'rejeitada' ? 'bg-red-900/50 text-red-400 border-red-700' :
+                        'bg-yellow-900/50 text-yellow-400 border-yellow-700'
+                      }`}>
+                        {team.status === 'aprovada' ? 'Aprovada' : team.status === 'rejeitada' ? 'Rejeitada' : 'Pendente'}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 text-gray-500">
+                      {new Date(team.registered_at).toLocaleDateString('pt-BR')}
+                    </td>
                   </tr>
-                </thead>
-                <tbody className="text-slate-300">
-                  {teams.map(t => (
-                    <tr key={t.id} className="border-b border-slate-800 last:border-0">
-                      <td className="py-3 pr-4 font-medium text-white">{t.team_name}</td>
-                      <td className="py-3 pr-4 text-slate-400">{t.group_name || '—'}</td>
-                      <td className="py-3 pr-4 text-slate-500">{new Date(t.registered_at).toLocaleDateString('pt-BR')}</td>
-                      <td className="py-3 pr-4"><StatusBadge status={t.status} /></td>
-                      <td className="py-3">
-                        {t.status === 'pending' && (
-                          <div className="flex gap-2">
-                            <button onClick={() => approveTeam(t.id, 'approved')} className="text-green-400 hover:text-green-300 text-xs font-medium">Aprovar</button>
-                            <button onClick={() => approveTeam(t.id, 'rejected')} className="text-red-400 hover:text-red-300 text-xs font-medium">Rejeitar</button>
-                          </div>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      )}
-
-      {tab === 'standings' && (
-        <div className="space-y-6">
-          {Object.keys(groupsStandings).length > 1 ? (
-            Object.entries(groupsStandings).filter(([k]) => k !== '__overall__').map(([groupId, rows]) => (
-              <div key={groupId} className="card">
-                <h3 className="text-lg font-semibold text-white mb-4">{rows[0]?.group_name || `Grupo ${groupId}`}</h3>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm text-left">
-                    <thead className="text-slate-400 border-b border-slate-700">
-                      <tr>
-                        <th className="pb-2 pr-2 w-8">#</th>
-                        <th className="pb-2 pr-4">Equipe</th>
-                        <th className="pb-2 pr-2 text-center">J</th>
-                        <th className="pb-2 pr-2 text-center">V</th>
-                        <th className="pb-2 pr-2 text-center">E</th>
-                        <th className="pb-2 pr-2 text-center">D</th>
-                        <th className="pb-2 pr-2 text-center">GP</th>
-                        <th className="pb-2 pr-2 text-center">GC</th>
-                        <th className="pb-2 pr-2 text-center">SG</th>
-                        <th className="pb-2 text-center font-bold">Pts</th>
-                      </tr>
-                    </thead>
-                    <tbody className="text-slate-300">
-                      {rows.map(r => (
-                        <tr key={r.team_id} className="border-b border-slate-800 last:border-0">
-                          <td className="py-2 pr-2 text-slate-500">{(r as StandingRow & { position: number }).position}</td>
-                          <td className="py-2 pr-4 font-medium text-white">{r.team_name}</td>
-                          <td className="py-2 pr-2 text-center">{r.played}</td>
-                          <td className="py-2 pr-2 text-center">{r.wins}</td>
-                          <td className="py-2 pr-2 text-center">{r.draws}</td>
-                          <td className="py-2 pr-2 text-center">{r.losses}</td>
-                          <td className="py-2 pr-2 text-center">{r.goals_for}</td>
-                          <td className="py-2 pr-2 text-center">{r.goals_against}</td>
-                          <td className="py-2 pr-2 text-center">{r.goal_difference}</td>
-                          <td className="py-2 text-center font-bold text-pitch-400">{r.points}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            ))
-          ) : (
-            <div className="card">
-              <h3 className="text-lg font-semibold text-white mb-4">Classificação Geral</h3>
-              {standings.length === 0 ? (
-                <p className="text-slate-500 text-sm">Nenhuma partida finalizada ainda.</p>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm text-left">
-                    <thead className="text-slate-400 border-b border-slate-700">
-                      <tr>
-                        <th className="pb-2 pr-2 w-8">#</th>
-                        <th className="pb-2 pr-4">Equipe</th>
-                        <th className="pb-2 pr-2 text-center">J</th>
-                        <th className="pb-2 pr-2 text-center">V</th>
-                        <th className="pb-2 pr-2 text-center">E</th>
-                        <th className="pb-2 pr-2 text-center">D</th>
-                        <th className="pb-2 pr-2 text-center">GP</th>
-                        <th className="pb-2 pr-2 text-center">GC</th>
-                        <th className="pb-2 pr-2 text-center">SG</th>
-                        <th className="pb-2 pr-2 text-center">%</th>
-                        <th className="pb-2 text-center font-bold">Pts</th>
-                      </tr>
-                    </thead>
-                    <tbody className="text-slate-300">
-                      {standings.map(r => (
-                        <tr key={r.team_id} className="border-b border-slate-800 last:border-0">
-                          <td className="py-2 pr-2 text-slate-500">{(r as StandingRow & { position: number }).position}</td>
-                          <td className="py-2 pr-4 font-medium text-white">{r.team_name}</td>
-                          <td className="py-2 pr-2 text-center">{r.played}</td>
-                          <td className="py-2 pr-2 text-center">{r.wins}</td>
-                          <td className="py-2 pr-2 text-center">{r.draws}</td>
-                          <td className="py-2 pr-2 text-center">{r.losses}</td>
-                          <td className="py-2 pr-2 text-center">{r.goals_for}</td>
-                          <td className="py-2 pr-2 text-center">{r.goals_against}</td>
-                          <td className="py-2 pr-2 text-center">{r.goal_difference}</td>
-                          <td className="py-2 pr-2 text-center text-slate-500">{r.win_percentage}%</td>
-                          <td className="py-2 text-center font-bold text-pitch-400">{r.points}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {tab === 'matches' && (
-        <div className="space-y-4">
-          <div className="flex gap-3 justify-end">
-            {matches.length > 0 && (
-              <button onClick={() => setConfirmDeleteFixtures(true)} className="bg-red-600/10 border border-red-500/30 text-red-400 hover:bg-red-600/20 px-4 py-2 rounded-lg text-sm font-medium transition-colors">
-                Remover Confrontos
-              </button>
-            )}
-            <button onClick={() => setFixtureModalOpen(true)} className="btn-primary px-4 py-2 text-sm">Gerar Confrontos</button>
-          </div>
-          {matches.length === 0 ? (
-            <EmptyState message="Nenhuma partida agendada" action={() => setFixtureModalOpen(true)} actionLabel="Gerar confrontos" />
-          ) : (
-            <div className="space-y-2">
-              {matches.map(m => (
-                <div key={m.id} className="card flex items-center justify-between py-3 px-4">
-                  <div className="flex items-center gap-3 flex-1 min-w-0">
-                    <span className="text-xs text-slate-500 w-8 shrink-0">R{m.round || '?'}</span>
-                    <div className="flex items-center gap-2 flex-1 min-w-0">
-                      <span className={`text-sm font-medium truncate ${m.home_score !== null && m.home_score > (m.away_score ?? 0) ? 'text-white' : 'text-slate-300'}`}>{m.home_team_name}</span>
-                      {m.home_score !== null && m.away_score !== null ? (
-                        <span className="text-sm font-bold text-pitch-400 px-2">{m.home_score} x {m.away_score}</span>
-                      ) : (
-                        <span className="text-xs text-slate-600 px-2">vs</span>
-                      )}
-                      <span className={`text-sm font-medium truncate ${m.away_score !== null && m.away_score > (m.home_score ?? 0) ? 'text-white' : 'text-slate-300'}`}>{m.away_team_name}</span>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-3 shrink-0 ml-4">
-                    <span className="text-xs text-slate-500">{new Date(m.match_date).toLocaleDateString('pt-BR')}</span>
-                    <StatusBadge status={m.status} />
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {tab === 'stats' && (
-        <div className="space-y-6">
-          {statsOverview && (
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-              <div className="card">
-                <p className="text-sm text-slate-400 mb-1">Partidas</p>
-                <p className="text-2xl font-bold text-white">{statsOverview.totalMatches}</p>
-              </div>
-              <div className="card">
-                <p className="text-sm text-slate-400 mb-1">Gols</p>
-                <p className="text-2xl font-bold text-pitch-400">{statsOverview.totalGoals}</p>
-              </div>
-              <div className="card">
-                <p className="text-sm text-slate-400 mb-1">Média Gols/Jogo</p>
-                <p className="text-2xl font-bold text-blue-400">{statsOverview.avgGoalsPerMatch}</p>
-              </div>
-              <div className="card">
-                <p className="text-sm text-slate-400 mb-1">Equipes</p>
-                <p className="text-2xl font-bold text-white">{statsOverview.totalTeams}</p>
-              </div>
-            </div>
-          )}
-          <div className="card">
-            <h3 className="text-lg font-semibold text-white mb-4">Artilharia</h3>
-            {topScorers.length === 0 ? (
-              <p className="text-slate-500 text-sm">Nenhum gol registrado ainda.</p>
-            ) : (
-              <div className="space-y-2">
-                {topScorers.map((s, i) => (
-                  <div key={s.athlete_id} className="flex items-center justify-between py-2 border-b border-slate-800 last:border-0">
-                    <div className="flex items-center gap-3">
-                      <span className={`text-sm font-bold w-6 ${i === 0 ? 'text-yellow-400' : i === 1 ? 'text-slate-300' : i === 2 ? 'text-orange-400' : 'text-slate-500'}`}>{i + 1}º</span>
-                      <div>
-                        <p className="text-sm font-medium text-white">{s.athlete_name}</p>
-                        <p className="text-xs text-slate-500">{s.team_name}</p>
-                      </div>
-                    </div>
-                    <span className="text-lg font-bold text-pitch-400">{s.goals}</span>
-                  </div>
                 ))}
-              </div>
-            )}
+              </tbody>
+            </table>
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
-      {tab === 'awards' && (
-        <div className="space-y-4">
-          <div className="flex justify-end">
-            <button onClick={() => setAwardModalOpen(true)} className="btn-primary px-4 py-2 text-sm">+ Nova Premiação</button>
+      {/* Classificação Section */}
+      <div className="card">
+        <h2 className="text-lg font-semibold text-white mb-4">Classificação</h2>
+        {standingsResult.rows.length === 0 ? (
+          <p className="text-gray-500 text-center py-6">Sem dados de classificação.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-navy-700 bg-navy-800/50">
+                  <th className="text-left py-3 px-4 text-gray-400 font-medium w-12">#</th>
+                  <th className="text-left py-3 px-4 text-gray-400 font-medium">Equipe</th>
+                  <th className="text-center py-3 px-4 text-gray-400 font-medium">J</th>
+                  <th className="text-center py-3 px-4 text-gray-400 font-medium">V</th>
+                  <th className="text-center py-3 px-4 text-gray-400 font-medium">E</th>
+                  <th className="text-center py-3 px-4 text-gray-400 font-medium">D</th>
+                  <th className="text-center py-3 px-4 text-gray-400 font-medium">Pts</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(standingsResult.rows as Array<{ team_name: string; played: number; wins: number; draws: number; losses: number }>).map((row, i) => {
+                  const points = row.wins * (competition.points_win as number) + row.draws * (competition.points_draw as number);
+                  return (
+                    <tr key={i} className="border-b border-navy-800 last:border-0">
+                      <td className="py-3 px-4 text-gray-400 font-mono">{i + 1}</td>
+                      <td className="py-3 px-4 text-white font-medium">{row.team_name}</td>
+                      <td className="py-3 px-4 text-center text-gray-300">{row.played ?? 0}</td>
+                      <td className="py-3 px-4 text-center text-green-400">{row.wins ?? 0}</td>
+                      <td className="py-3 px-4 text-center text-gray-300">{row.draws ?? 0}</td>
+                      <td className="py-3 px-4 text-center text-red-400">{row.losses ?? 0}</td>
+                      <td className="py-3 px-4 text-center text-gold-400 font-bold">{points}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
-          {awards.length === 0 ? (
-            <EmptyState message="Nenhuma premiação registrada" action={() => setAwardModalOpen(true)} actionLabel="Criar premiação" />
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {awards.map(a => (
-                <div key={a.id} className="card">
-                  <p className="text-lg mb-2">{AWARD_LABELS[a.award_type] || a.award_type}</p>
-                  {a.custom_label && <p className="text-sm text-slate-400 mb-1">{a.custom_label}</p>}
-                  {a.team_name && <p className="text-white font-medium">{a.team_name}</p>}
-                  {a.athlete_name && <p className="text-pitch-400 font-medium">{a.athlete_name}</p>}
-                  <p className="text-xs text-slate-500 mt-2">{new Date(a.awarded_at).toLocaleDateString('pt-BR')}</p>
+        )}
+      </div>
+
+      {/* Jogos Section */}
+      <div className="card">
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="text-lg font-semibold text-white">Jogos</h2>
+          <button className="btn-secondary text-xs">Gerar Tabela</button>
+        </div>
+        {matchesResult.rows.length === 0 ? (
+          <p className="text-gray-500 text-center py-6">Nenhum jogo agendado.</p>
+        ) : (
+          <div className="space-y-3">
+            {(matchesResult.rows as Array<{
+              id: number; round: number | null; match_date: string | null;
+              home_team_name: string; away_team_name: string;
+              home_score: number | null; away_score: number | null; status: string;
+            }>).map((match) => (
+              <div key={match.id} className="bg-navy-800/50 rounded-lg p-4 flex items-center justify-between">
+                <div className="text-xs text-gray-500 w-20">
+                  {match.round ? `R${match.round}` : '-'}
+                  {match.match_date && (
+                    <div>{new Date(match.match_date).toLocaleDateString('pt-BR')}</div>
+                  )}
                 </div>
-              ))}
-            </div>
-          )}
+                <div className="flex-1 text-center">
+                  <div className="flex items-center justify-center gap-4">
+                    <span className="text-white font-medium w-32 text-right">{match.home_team_name}</span>
+                    <span className="text-gold-400 font-bold text-lg min-w-[60px]">
+                      {match.status === 'finished' ? `${match.home_score ?? 0} x ${match.away_score ?? 0}` : 'vs'}
+                    </span>
+                    <span className="text-white font-medium w-32 text-left">{match.away_team_name}</span>
+                  </div>
+                </div>
+                <div className="w-20 text-right">
+                  <span className={`px-2 py-1 rounded text-xs font-medium ${
+                    match.status === 'finished' ? 'bg-green-900/50 text-green-400' :
+                    match.status === 'scheduled' ? 'bg-blue-900/50 text-blue-400' :
+                    'bg-gray-900/50 text-gray-400'
+                  }`}>
+                    {match.status === 'finished' ? 'Encerrado' : match.status === 'scheduled' ? 'Agendado' : match.status}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Estatísticas Section */}
+      <div className="card">
+        <h2 className="text-lg font-semibold text-white mb-4">Artilheiros</h2>
+        {statsResult.rows.length === 0 ? (
+          <p className="text-gray-500 text-center py-6">Sem estatísticas disponíveis.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-navy-700 bg-navy-800/50">
+                  <th className="text-left py-3 px-4 text-gray-400 font-medium w-12">#</th>
+                  <th className="text-left py-3 px-4 text-gray-400 font-medium">Atleta</th>
+                  <th className="text-left py-3 px-4 text-gray-400 font-medium">Equipe</th>
+                  <th className="text-center py-3 px-4 text-gray-400 font-medium">Gols</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(statsResult.rows as Array<{ full_name: string; team_name: string; goals: number }>).map((row, i) => (
+                  <tr key={i} className="border-b border-navy-800 last:border-0">
+                    <td className="py-3 px-4 text-gray-400 font-mono">{i + 1}</td>
+                    <td className="py-3 px-4 text-white font-medium">{row.full_name}</td>
+                    <td className="py-3 px-4 text-gray-300">{row.team_name}</td>
+                    <td className="py-3 px-4 text-center text-gold-400 font-bold">{row.goals}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Premiações Section */}
+      <div className="card">
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="text-lg font-semibold text-white">Premiações</h2>
+          <button className="btn-secondary text-xs">Adicionar Prêmio</button>
         </div>
-      )}
-
-      {/* Register Team Modal */}
-      <Modal open={regModalOpen} onClose={() => setRegModalOpen(false)} title="Inscrever Equipe">
-        <form onSubmit={handleRegisterTeam} className="space-y-4">
-          <FormField label="Equipe *">
-            <select required className="input-field" value={regTeamId} onChange={e => setRegTeamId(e.target.value)}>
-              <option value="">Selecione...</option>
-              {availableTeams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
-            </select>
-            {availableTeams.length === 0 && <p className="text-xs text-yellow-400 mt-1">Todas as equipes ativas já estão inscritas.</p>}
-          </FormField>
-          <div className="flex gap-3 pt-4 border-t border-slate-800">
-            <button type="button" onClick={() => setRegModalOpen(false)} className="btn-secondary flex-1">Cancelar</button>
-            <button type="submit" disabled={savingReg || availableTeams.length === 0} className="btn-primary flex-1">{savingReg ? 'Inscrivendo...' : 'Inscrever'}</button>
+        {awardsResult.rows.length === 0 ? (
+          <p className="text-gray-500 text-center py-6">Nenhuma premiação registrada.</p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            {(awardsResult.rows as Array<{ award_type: string; team_name: string | null; athlete_name: string | null; description: string | null }>).map((award, i) => (
+              <div key={i} className="bg-navy-800/50 rounded-lg p-4 text-center">
+                <div className="text-2xl mb-2">{awardLabels[award.award_type]?.split(' ')[0] || '🏅'}</div>
+                <p className="text-gold-400 font-medium text-sm">{awardLabels[award.award_type]?.split(' ').slice(1).join(' ') || award.award_type}</p>
+                <p className="text-white font-bold mt-1">{award.team_name || award.athlete_name || '-'}</p>
+                {award.description && <p className="text-gray-500 text-xs mt-1">{award.description}</p>}
+              </div>
+            ))}
           </div>
-        </form>
-      </Modal>
-
-      {/* Generate Fixtures Modal */}
-      <Modal open={fixtureModalOpen} onClose={() => setFixtureModalOpen(false)} title="Gerar Confrontos">
-        <form onSubmit={generateFixtures} className="space-y-4">
-          <p className="text-sm text-slate-400">
-            Formato: <span className="text-white font-medium">{FORMAT_LABELS[competition.format_type]}</span>
-          </p>
-          <FormField label="Data Inicial *">
-            <input type="date" required className="input-field" value={fixtureDate} onChange={e => setFixtureDate(e.target.value)} />
-          </FormField>
-          <FormField label="Intervalo entre rodadas (dias)">
-            <input type="number" className="input-field" min={1} max={30} value={fixtureInterval} onChange={e => setFixtureInterval(e.target.value)} />
-          </FormField>
-          <div className="flex gap-3 pt-4 border-t border-slate-800">
-            <button type="button" onClick={() => setFixtureModalOpen(false)} className="btn-secondary flex-1">Cancelar</button>
-            <button type="submit" disabled={generatingFixtures} className="btn-primary flex-1">{generatingFixtures ? 'Gerando...' : 'Gerar'}</button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Confirm Delete Fixtures */}
-      <ConfirmDialog
-        open={confirmDeleteFixtures}
-        onClose={() => setConfirmDeleteFixtures(false)}
-        onConfirm={deleteFixtures}
-        loading={deletingFixtures}
-        title="Remover Confrontos"
-        message="Tem certeza que deseja remover todos os confrontos gerados? Esta ação não pode ser desfeita."
-      />
-
-      {/* Create Award Modal */}
-      <Modal open={awardModalOpen} onClose={() => setAwardModalOpen(false)} title="Nova Premiação">
-        <form onSubmit={handleCreateAward} className="space-y-4">
-          <FormField label="Tipo de Premiação *">
-            <select className="input-field" value={awardForm.award_type} onChange={e => setAwardForm({ ...awardForm, award_type: e.target.value })}>
-              {Object.entries(AWARD_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-            </select>
-          </FormField>
-          {awardForm.award_type === 'custom' && (
-            <FormField label="Nome da Premiação *">
-              <input required className="input-field" value={awardForm.custom_label} onChange={e => setAwardForm({ ...awardForm, custom_label: e.target.value })} placeholder="Ex: Revelação do Campeonato" />
-            </FormField>
-          )}
-          {['champion', 'runner_up', 'third_place', 'fair_play'].includes(awardForm.award_type) && (
-            <FormField label="Equipe">
-              <select className="input-field" value={awardForm.team_id} onChange={e => setAwardForm({ ...awardForm, team_id: e.target.value })}>
-                <option value="">Selecione...</option>
-                {teams.filter(t => t.status === 'approved').map(t => <option key={t.team_id} value={t.team_id}>{t.team_name}</option>)}
-              </select>
-            </FormField>
-          )}
-          {['top_scorer', 'best_player', 'best_goalkeeper'].includes(awardForm.award_type) && (
-            <FormField label="Atleta">
-              <input className="input-field" placeholder="ID do atleta" value={awardForm.athlete_id} onChange={e => setAwardForm({ ...awardForm, athlete_id: e.target.value })} />
-              <p className="text-xs text-slate-500 mt-1">Informe o ID do atleta inscrito na competição.</p>
-            </FormField>
-          )}
-          <div className="flex gap-3 pt-4 border-t border-slate-800">
-            <button type="button" onClick={() => setAwardModalOpen(false)} className="btn-secondary flex-1">Cancelar</button>
-            <button type="submit" disabled={savingAward} className="btn-primary flex-1">{savingAward ? 'Salvando...' : 'Criar'}</button>
-          </div>
-        </form>
-      </Modal>
+        )}
+      </div>
     </div>
   );
 }

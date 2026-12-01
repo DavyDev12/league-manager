@@ -1,136 +1,101 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { getCurrentUser } from '@/lib/auth';
+import { initDatabase, dbExec, logAudit } from '@/lib/db';
 import { z } from 'zod';
-import { getUserFromToken } from '@/lib/auth';
-import { getDb, logAudit, paginate, userHasLeagueAccess, type Competition, type CompetitionStatus, type CompetitionFormatType } from '@/lib/db';
 
-const createCompetitionSchema = z.object({
- name: z.string().min(2, 'Nome deve ter pelo menos 2 caracteres'),
- league_id: z.number().int().positive('Liga é obrigatória'),
- sport_id: z.number().int().positive().optional().nullable(),
- season_id: z.number().int().positive().optional().nullable(),
- category: z.string().optional().nullable(),
- age_range: z.string().optional().nullable(),
- regulations: z.string().optional().nullable(),
- logo_url: z.string().url().optional().nullable(),
- format_type: z.enum(['round_robin', 'groups_knockout', 'knockout', 'double_knockout', 'friendly']).default('round_robin'),
- max_teams: z.number().int().positive().optional().nullable(),
- points_win: z.number().int().min(0).default(3),
- points_draw: z.number().int().min(0).default(1),
- points_loss: z.number().int().min(0).default(0),
- tiebreakers: z.array(z.string()).optional(),
- start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
- end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+const competitionSchema = z.object({
+  name: z.string().min(1, 'Nome é obrigatório'),
+  season: z.string().min(1, 'Temporada é obrigatória'),
+  format: z.enum(['pontos_corridos', 'mata_mata', 'hibrido']),
+  status: z.enum(['planejamento', 'inscricoes_abertas', 'em_andamento', 'pausada', 'finalizada', 'cancelada']).default('planejamento'),
+  regulations: z.string().optional().nullable(),
+  points_win: z.number().int().min(0).default(3),
+  points_draw: z.number().int().min(0).default(1),
+  points_loss: z.number().int().min(0).default(0),
+  start_date: z.string().optional().nullable(),
+  end_date: z.string().optional().nullable(),
 });
 
-export async function GET(request: NextRequest) {
- const token = request.headers.get('authorization')?.replace('Bearer ', '');
- if (!token) return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
+export async function GET() {
+  const user = await getCurrentUser();
+  if (!user) {
+    return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
+  }
 
- const user = await getUserFromToken(token);
- if (!user) return NextResponse.json({ error: 'Token inválido ou usuário suspenso' }, { status: 401 });
+  await initDatabase();
 
- const url = request.nextUrl;
- const leagueId = parseInt(url.searchParams.get('league_id') || '0');
- const page = Math.max(1, parseInt(url.searchParams.get('page') || '1'));
- const pageSize = Math.min(100, Math.max(1, parseInt(url.searchParams.get('pageSize') || '20')));
- const search = url.searchParams.get('search') || '';
- const status = url.searchParams.get('status') as CompetitionStatus | null;
+  let result;
+  if (user.role === 'superadmin') {
+    result = await dbExec(
+      'SELECT c.*, l.name as league_name FROM competitions c JOIN leagues l ON c.league_id = l.id ORDER BY c.created_at DESC',
+      []
+    );
+  } else {
+    const leagueResult = await dbExec('SELECT id FROM leagues WHERE responsible_user_id = ? LIMIT 1', [user.id]);
+    const league = leagueResult.rows[0] as Record<string, unknown> | undefined;
+    if (!league) {
+      return NextResponse.json([]);
+    }
+    result = await dbExec(
+      'SELECT * FROM competitions WHERE league_id = ? ORDER BY created_at DESC',
+      [league.id as number]
+    );
+  }
 
- let whereClauses: string[] = [];
- let params: unknown[] = [];
-
- if (user.role === 'admin_liga') {
- if (leagueId && !(await userHasLeagueAccess(user.id, leagueId))) {
- return NextResponse.json({ error: 'Acesso negado a esta liga' }, { status: 403 });
- }
- if (!leagueId) {
- whereClauses.push(`c.league_id IN (SELECT league_id FROM league_users WHERE user_id = ?)`);
- params.push(user.id);
- } else {
- whereClauses.push('c.league_id = ?');
- params.push(leagueId);
- }
- } else {
- if (leagueId) {
- whereClauses.push('c.league_id = ?');
- params.push(leagueId);
- }
- }
-
- if (search) {
- whereClauses.push('(c.name LIKE ? OR c.category LIKE ?)');
- const s = `%${search}%`;
- params.push(s, s);
- }
- if (status) {
- whereClauses.push('c.status = ?');
- params.push(status);
- }
-
- const where = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
- const query = `SELECT c.*, l.name as league_name, s.name as season_name, sp.name as sport_name FROM competitions c LEFT JOIN leagues l ON l.id = c.league_id LEFT JOIN seasons s ON s.id = c.season_id LEFT JOIN sports sp ON sp.id = c.sport_id ${where} ORDER BY c.start_date DESC, c.name ASC`;
- const countQuery = `SELECT COUNT(*) as count FROM competitions c ${where}`;
-
- const result = await paginate<Competition & { league_name: string; season_name: string | null; sport_name: string | null }>(query, countQuery, params, page, pageSize);
-
- return NextResponse.json(result);
+  return NextResponse.json(result.rows);
 }
 
 export async function POST(request: NextRequest) {
- const token = request.headers.get('authorization')?.replace('Bearer ', '');
- if (!token) return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
+  const user = await getCurrentUser();
+  if (!user || user.role !== 'admin_liga') {
+    return NextResponse.json({ error: 'Não autorizado' }, { status: 403 });
+  }
 
- const user = await getUserFromToken(token);
- if (!user) return NextResponse.json({ error: 'Token inválido ou usuário suspenso' }, { status: 401 });
+  try {
+    const body = await request.json();
+    const parsed = competitionSchema.safeParse(body);
 
- try {
- const body = await request.json();
- const validated = createCompetitionSchema.parse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.errors[0]?.message || 'Dados inválidos' },
+        { status: 400 }
+      );
+    }
 
- if (user.role === 'admin_liga' && !(await userHasLeagueAccess(user.id, validated.league_id))) {
- return NextResponse.json({ error: 'Acesso negado a esta liga' }, { status: 403 });
- }
+    await initDatabase();
 
- const db = getDb();
+    const leagueResult = await dbExec('SELECT id FROM leagues WHERE responsible_user_id = ? LIMIT 1', [user.id]);
+    const league = leagueResult.rows[0] as Record<string, unknown> | undefined;
+    if (!league) {
+      return NextResponse.json({ error: 'Nenhuma liga vinculada' }, { status: 400 });
+    }
 
- const leagueResult = await db.execute({ sql: 'SELECT id, status FROM leagues WHERE id = ?', args: [validated.league_id] });
- const league = leagueResult.rows[0] as unknown as { id: number; status: string } | undefined;
- if (!league) return NextResponse.json({ error: 'Liga não encontrada' }, { status: 400 });
- if (league.status !== 'active') return NextResponse.json({ error: 'Liga não está ativa' }, { status: 400 });
+    const data = parsed.data;
+    const result = await dbExec(
+      `INSERT INTO competitions (league_id, name, season, format, status, regulations, points_win, points_draw, points_loss, start_date, end_date)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        league.id as number,
+        data.name,
+        data.season,
+        data.format,
+        data.status,
+        data.regulations ?? null,
+        data.points_win,
+        data.points_draw,
+        data.points_loss,
+        data.start_date ?? null,
+        data.end_date ?? null,
+      ]
+    );
 
- if (validated.season_id) {
- const seasonResult = await db.execute({ sql: 'SELECT id, league_id FROM seasons WHERE id = ?', args: [validated.season_id] });
- const season = seasonResult.rows[0] as unknown as { id: number; league_id: number } | undefined;
- if (!season) return NextResponse.json({ error: 'Temporada não encontrada' }, { status: 400 });
- if (season.league_id !== validated.league_id) return NextResponse.json({ error: 'Temporada não pertence a esta liga' }, { status: 400 });
- }
+    const compId = Number(result.lastInsertRowid ?? 0);
+    await logAudit(user.id, 'CREATE_COMPETITION', 'competition', compId, `Created competition: ${data.name}`);
 
- const tiebreakersJson = validated.tiebreakers
- ? JSON.stringify(validated.tiebreakers)
- : '["points","wins","goal_difference","goals_for"]';
-
- const result = await db.execute({
- sql: `INSERT INTO competitions (name, league_id, sport_id, season_id, category, age_range, regulations, logo_url, format_type, max_teams, points_win, points_draw, points_loss, tiebreakers, start_date, end_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
- args: [
- validated.name.trim(), validated.league_id, validated.sport_id || null, validated.season_id || null,
- validated.category || null, validated.age_range || null, validated.regulations || null, validated.logo_url || null,
- validated.format_type, validated.max_teams || null, validated.points_win, validated.points_draw,
- validated.points_loss, tiebreakersJson, validated.start_date || null, validated.end_date || null,
- ],
- });
-
- const competitionId = Number((result as any).lastInsertRowid);
- const compResult = await db.execute({ sql: 'SELECT * FROM competitions WHERE id = ?', args: [competitionId] });
- const competition = compResult.rows[0] as unknown as Competition;
-
- await logAudit(user.id, 'CREATE_COMPETITION', 'competition', competitionId, `Created competition: ${competition.name} in league ${validated.league_id}`, request.headers.get('x-forwarded-for'));
-
- return NextResponse.json({ competition }, { status: 201 });
- } catch (error) {
- if (error instanceof z.ZodError) {
- return NextResponse.json({ error: error.errors[0].message }, { status: 400 });
- }
- console.error('Error creating competition:', error);
- return NextResponse.json({ error: 'Erro interno do servidor' }, { status: 500 });
- }
+    const newComp = await dbExec('SELECT * FROM competitions WHERE id = ?', [compId]);
+    return NextResponse.json(newComp.rows[0], { status: 201 });
+  } catch (error) {
+    console.error('Create competition error:', error);
+    return NextResponse.json({ error: 'Erro ao criar competição' }, { status: 500 });
+  }
 }

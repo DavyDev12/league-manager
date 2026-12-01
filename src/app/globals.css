@@ -3,47 +3,42 @@
 @tailwind utilities;
 
 :root {
-  --foreground-rgb: 245, 245, 242;
-  --background-start-rgb: 10, 24, 78;
-  --background-end-rgb: 6, 69, 204;
+  --navy-900: #071238;
+  --navy-950: #040b24;
+  --gold-400: #fbbf24;
+  --gold-500: #f59e0b;
 }
 
 body {
-  color: rgb(var(--foreground-rgb));
-  background: linear-gradient(
-    to bottom,
-    rgb(var(--background-start-rgb)),
-    #0d2260
-  );
-  min-height: 100vh;
+  @apply bg-navy-950 text-gray-100 antialiased;
 }
 
 @layer components {
   .btn-primary {
-    @apply bg-brand-royal hover:bg-blue-700 text-white font-semibold py-2 px-4 rounded-lg transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-brand-gold focus:ring-offset-2 focus:ring-offset-brand-navy disabled:opacity-50 disabled:cursor-not-allowed;
+    @apply bg-gold-500 hover:bg-gold-600 text-navy-900 font-semibold py-2 px-4 rounded-lg transition-colors duration-200 disabled:opacity-50 disabled:cursor-not-allowed;
   }
 
   .btn-secondary {
-    @apply bg-slate-700 hover:bg-slate-600 text-white font-semibold py-2 px-4 rounded-lg transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-slate-500 focus:ring-offset-2 focus:ring-offset-brand-navy;
+    @apply bg-navy-800 hover:bg-navy-700 text-gray-100 font-medium py-2 px-4 rounded-lg border border-navy-600 transition-colors duration-200;
   }
 
   .btn-danger {
-    @apply bg-brand-red hover:bg-red-700 text-white font-semibold py-2 px-4 rounded-lg transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-brand-red focus:ring-offset-2 focus:ring-offset-brand-navy disabled:opacity-50 disabled:cursor-not-allowed;
+    @apply bg-red-600 hover:bg-red-700 text-white font-medium py-2 px-4 rounded-lg transition-colors duration-200;
   }
 
   .input-field {
-    @apply w-full bg-slate-800 border border-slate-700 text-white px-4 py-3 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-royal focus:border-transparent placeholder-slate-400 transition-all duration-200;
+    @apply w-full bg-navy-900 border border-navy-700 rounded-lg px-4 py-2.5 text-gray-100 placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-gold-500 focus:border-transparent transition-all duration-200;
   }
 
   .card {
-    @apply bg-slate-850 border border-slate-700 rounded-xl p-6 shadow-xl;
+    @apply bg-navy-900 border border-navy-800 rounded-xl p-6;
   }
 
   .sidebar-link {
-    @apply flex items-center gap-3 px-4 py-3 rounded-lg transition-colors text-slate-400 hover:bg-slate-800 hover:text-white;
+    @apply flex items-center gap-3 px-4 py-3 rounded-lg text-gray-400 hover:text-white hover:bg-navy-800 transition-all duration-200;
   }
 
-  .sidebar-link-active {
-    @apply flex items-center gap-3 px-4 py-3 rounded-lg transition-colors bg-brand-royal/15 text-brand-gold font-medium;
+  .sidebar-link.active {
+    @apply text-gold-400 bg-navy-800;
   }
 }

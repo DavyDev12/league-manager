@@ -1,143 +1,110 @@
-'use client';
+export const dynamic = 'force-dynamic';
 
-import { useEffect, useState } from 'react';
-import { useAuth } from '../layout';
+import { redirect } from 'next/navigation';
+import { getCurrentUser } from '@/lib/auth';
+import { initDatabase, dbExec } from '@/lib/db';
 
-type Stats = {
- leaguesCount: number;
- teamsTotal: number;
- athletesTotal: number;
- competitionsOngoing: number;
- upcomingMatches: number;
-};
+export default async function LigaDashboardPage() {
+  const user = await getCurrentUser();
+  if (!user || user.role !== 'admin_liga') {
+    redirect('/dashboard');
+  }
 
-type League = {
- id: number;
- name: string;
- role: string;
-};
+  await initDatabase();
 
-type Activity = {
- id: number;
- user_name: string | null;
- action: string;
- entity_type: string;
- created_at: string;
-};
+  // Get league managed by this admin
+  const leagueResult = await dbExec(
+    'SELECT * FROM leagues WHERE responsible_user_id = ? LIMIT 1',
+    [user.id]
+  );
+  const league = leagueResult.rows[0] as Record<string, unknown> | undefined;
 
-export default function LigaDashboard() {
- const { token } = useAuth();
- const [stats, setStats] = useState<Stats | null>(null);
- const [leagues, setLeagues] = useState<League[]>([]);
- const [activity, setActivity] = useState<Activity[]>([]);
- const [loading, setLoading] = useState(true);
- const [error, setError] = useState('');
+  if (!league) {
+    return (
+      <div className="space-y-6">
+        <h1 className="text-2xl font-bold text-white">Dashboard Liga</h1>
+        <div className="card text-center py-12">
+          <p className="text-gray-400 text-lg">Nenhuma liga vinculada à sua conta.</p>
+          <p className="text-gray-500 mt-2">Entre em contato com o superadministrador.</p>
+        </div>
+      </div>
+    );
+  }
 
- useEffect(() => {
- async function fetchStats() {
- try {
- const res = await fetch('/api/dashboard/stats', {
- headers: { Authorization: `Bearer ${token}` },
- });
- if (!res.ok) throw new Error('Erro ao carregar dados');
- const data = await res.json();
- setStats(data.stats);
- setLeagues(data.leagues || []);
- setActivity(data.recentActivity || []);
- } catch (e) {
- setError(e instanceof Error ? e.message : 'Erro desconhecido');
- } finally {
- setLoading(false);
- }
- }
- if (token) fetchStats();
- }, [token]);
+  const leagueId = league.id as number;
 
- if (loading) {
- return <div className="text-slate-400 text-center py-12">Carregando painel...</div>;
- }
+  const [teamsResult, athletesResult, competitionsResult, staffResult] = await Promise.all([
+    dbExec('SELECT COUNT(*) as count FROM teams WHERE league_id = ?', [leagueId]),
+    dbExec('SELECT COUNT(*) as count FROM athletes a JOIN teams t ON a.team_id = t.id WHERE t.league_id = ?', [leagueId]),
+    dbExec('SELECT COUNT(*) as count FROM competitions WHERE league_id = ?', [leagueId]),
+    dbExec('SELECT COUNT(*) as count FROM staff s JOIN teams t ON s.team_id = t.id WHERE t.league_id = ?', [leagueId]),
+  ]);
 
- if (error) {
- return <div className="bg-red-500/10 border border-red-500/50 text-red-400 px-4 py-3 rounded-lg">{error}</div>;
- }
+  const stats = {
+    teams: Number((teamsResult.rows[0] as Record<string, unknown>)?.count ?? 0),
+    athletes: Number((athletesResult.rows[0] as Record<string, unknown>)?.count ?? 0),
+    competitions: Number((competitionsResult.rows[0] as Record<string, unknown>)?.count ?? 0),
+    staff: Number((staffResult.rows[0] as Record<string, unknown>)?.count ?? 0),
+  };
 
- if (!stats) return null;
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-bold text-white">{league.name as string}</h1>
+        <p className="text-gray-400">Dashboard da Liga</p>
+      </div>
 
- const cards = [
- { label: 'Minhas Ligas', value: stats.leaguesCount, sub: 'atribuídas', color: 'text-pitch-500' },
- { label: 'Equipes', value: stats.teamsTotal, sub: 'cadastradas', color: 'text-blue-500' },
- { label: 'Atletas', value: stats.athletesTotal, sub: 'registrados', color: 'text-cyan-500' },
- { label: 'Competições Ativas', value: stats.competitionsOngoing, sub: 'em andamento', color: 'text-yellow-500' },
- { label: 'Próximas Partidas', value: stats.upcomingMatches, sub: 'agendadas', color: 'text-orange-500' },
- ];
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+        <StatCard label="Equipes" value={stats.teams} icon="🛡️" />
+        <StatCard label="Atletas" value={stats.athletes} icon="🏃" />
+        <StatCard label="Competições" value={stats.competitions} icon="🏟️" />
+        <StatCard label="Staff" value={stats.staff} icon="👔" />
+      </div>
 
- return (
- <div className="space-y-8">
- <div>
- <h1 className="text-2xl font-bold text-white">Painel da Liga</h1>
- <p className="text-slate-400 mt-1">Visão geral das suas ligas e atividades</p>
- </div>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="card">
+          <h2 className="text-lg font-semibold text-white mb-4">Informações da Liga</h2>
+          <div className="space-y-3 text-sm">
+            <InfoRow label="Nome Curto" value={(league.short_name as string) || '-'} />
+            <InfoRow label="Cidade/UF" value={[league.city, league.state].filter(Boolean).join('/') || '-'} />
+            <InfoRow label="Contato" value={(league.contact_email as string) || '-'} />
+            <InfoRow label="Status" value={league.status === 'active' ? 'Ativa' : String(league.status)} />
+          </div>
+        </div>
 
- {leagues.length > 0 && (
- <div className="card">
- <h2 className="text-sm font-medium text-slate-400 mb-3">Ligas Vinculadas</h2>
- <div className="flex flex-wrap gap-2">
- {leagues.map((l) => (
- <span key={l.id} className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 border border-slate-700 rounded-lg text-sm text-white">
- <span className="w-2 h-2 rounded-full bg-pitch-500" />
- {l.name}
- <span className="text-xs text-slate-500 capitalize">({l.role})</span>
- </span>
- ))}
- </div>
- </div>
- )}
+        <div className="card">
+          <h2 className="text-lg font-semibold text-white mb-4">Ações Rápidas</h2>
+          <div className="grid grid-cols-2 gap-3">
+            <a href="/dashboard/liga/teams" className="btn-secondary text-center text-sm">Gerenciar Equipes</a>
+            <a href="/dashboard/liga/athletes" className="btn-secondary text-center text-sm">Gerenciar Atletas</a>
+            <a href="/dashboard/liga/competitions" className="btn-secondary text-center text-sm">Ver Competições</a>
+            <a href="/dashboard/liga/reports" className="btn-secondary text-center text-sm">Relatórios</a>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
- <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
- {cards.map((card) => (
- <div key={card.label} className="card">
- <p className="text-sm text-slate-400 mb-1">{card.label}</p>
- <p className={`text-3xl font-bold ${card.color}`}>{card.value}</p>
- <p className="text-xs text-slate-500 mt-1">{card.sub}</p>
- </div>
- ))}
- </div>
+function StatCard({ label, value, icon }: { label: string; value: number; icon: string }) {
+  return (
+    <div className="card flex items-center gap-4">
+      <div className="w-12 h-12 rounded-lg bg-navy-800 flex items-center justify-center text-2xl">
+        {icon}
+      </div>
+      <div>
+        <p className="text-gray-400 text-sm">{label}</p>
+        <p className="text-2xl font-bold text-white">{value}</p>
+      </div>
+    </div>
+  );
+}
 
- <div className="card">
- <h2 className="text-lg font-semibold text-white mb-4">Atividades Recentes</h2>
- {activity.length === 0 ? (
- <p className="text-slate-500 text-sm">Nenhuma atividade registrada ainda.</p>
- ) : (
- <div className="overflow-x-auto">
- <table className="w-full text-sm text-left">
- <thead className="text-slate-400 border-b border-slate-700">
- <tr>
- <th className="pb-3 pr-4">Usuário</th>
- <th className="pb-3 pr-4">Ação</th>
- <th className="pb-3 pr-4">Entidade</th>
- <th className="pb-3">Data</th>
- </tr>
- </thead>
- <tbody className="text-slate-300">
- {activity.map((item) => (
- <tr key={item.id} className="border-b border-slate-800 last:border-0">
- <td className="py-3 pr-4">{item.user_name || 'Sistema'}</td>
- <td className="py-3 pr-4">
- <span className="inline-block px-2 py-0.5 rounded bg-slate-800 text-xs font-mono">
- {item.action}
- </span>
- </td>
- <td className="py-3 pr-4 capitalize">{item.entity_type}</td>
- <td className="py-3 text-slate-500">
- {new Date(item.created_at).toLocaleString('pt-BR')}
- </td>
- </tr>
- ))}
- </tbody>
- </table>
- </div>
- )}
- </div>
- </div>
- );
+function InfoRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex justify-between py-2 border-b border-navy-800 last:border-0">
+      <span className="text-gray-500">{label}</span>
+      <span className="text-gray-300">{value}</span>
+    </div>
+  );
 }

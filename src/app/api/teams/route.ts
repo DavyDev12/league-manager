@@ -1,121 +1,80 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { getCurrentUser } from '@/lib/auth';
+import { initDatabase, dbExec, logAudit } from '@/lib/db';
 import { z } from 'zod';
-import { getUserFromToken } from '@/lib/auth';
-import { getDb, logAudit, paginate, userHasLeagueAccess, type Team, type TeamStatus } from '@/lib/db';
 
-const createTeamSchema = z.object({
- name: z.string().min(2, 'Nome deve ter pelo menos 2 caracteres'),
- short_name: z.string().max(20).optional().nullable(),
- shield_url: z.string().url().optional().nullable(),
- league_id: z.number().int().positive('Liga é obrigatória'),
- city: z.string().optional().nullable(),
- neighborhood: z.string().optional().nullable(),
- founded_year: z.number().int().min(1900).max(2100).optional().nullable(),
- president_name: z.string().optional().nullable(),
- responsible_name: z.string().optional().nullable(),
- phone: z.string().optional().nullable(),
- email: z.string().email().optional().nullable(),
- colors: z.string().optional().nullable(),
- notes: z.string().optional().nullable(),
+const teamSchema = z.object({
+  name: z.string().min(1, 'Nome é obrigatório'),
+  short_name: z.string().optional().nullable(),
+  logo_url: z.string().url().optional().nullable(),
+  city: z.string().optional().nullable(),
+  founded_year: z.number().int().min(1800).max(2100).optional().nullable(),
+  status: z.enum(['active', 'inactive', 'suspended']).default('active'),
 });
 
-export async function GET(request: NextRequest) {
- const token = request.headers.get('authorization')?.replace('Bearer ', '');
- if (!token) return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
+export async function GET() {
+  const user = await getCurrentUser();
+  if (!user) {
+    return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
+  }
 
- const user = await getUserFromToken(token);
- if (!user) return NextResponse.json({ error: 'Token inválido ou usuário suspenso' }, { status: 401 });
+  await initDatabase();
 
- const url = request.nextUrl;
- const leagueId = parseInt(url.searchParams.get('league_id') || '0');
- const page = Math.max(1, parseInt(url.searchParams.get('page') || '1'));
- const pageSize = Math.min(100, Math.max(1, parseInt(url.searchParams.get('pageSize') || '20')));
- const search = url.searchParams.get('search') || '';
- const status = url.searchParams.get('status') as TeamStatus | null;
+  let result;
+  if (user.role === 'superadmin') {
+    result = await dbExec('SELECT t.*, l.name as league_name FROM teams t JOIN leagues l ON t.league_id = l.id ORDER BY t.name', []);
+  } else {
+    const leagueResult = await dbExec('SELECT id FROM leagues WHERE responsible_user_id = ? LIMIT 1', [user.id]);
+    const league = leagueResult.rows[0] as Record<string, unknown> | undefined;
+    if (!league) {
+      return NextResponse.json([]);
+    }
+    result = await dbExec('SELECT * FROM teams WHERE league_id = ? ORDER BY name', [league.id as number]);
+  }
 
- let whereClauses: string[] = [];
- let params: unknown[] = [];
-
- if (user.role === 'admin_liga') {
- if (leagueId && !(await userHasLeagueAccess(user.id, leagueId))) {
- return NextResponse.json({ error: 'Acesso negado a esta liga' }, { status: 403 });
- }
- if (!leagueId) {
- whereClauses.push(`t.league_id IN (SELECT league_id FROM league_users WHERE user_id = ?)`);
- params.push(user.id);
- } else {
- whereClauses.push('t.league_id = ?');
- params.push(leagueId);
- }
- } else {
- if (leagueId) {
- whereClauses.push('t.league_id = ?');
- params.push(leagueId);
- }
- }
-
- if (search) {
- whereClauses.push('(t.name LIKE ? OR t.short_name LIKE ? OR t.city LIKE ?)');
- const s = `%${search}%`;
- params.push(s, s, s);
- }
- if (status) {
- whereClauses.push('t.status = ?');
- params.push(status);
- }
-
- const where = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
- const query = `SELECT t.*, l.name as league_name FROM teams t LEFT JOIN leagues l ON l.id = t.league_id ${where} ORDER BY t.name ASC`;
- const countQuery = `SELECT COUNT(*) as count FROM teams t ${where}`;
-
- const result = await paginate<Team & { league_name: string }>(query, countQuery, params, page, pageSize);
-
- return NextResponse.json(result);
+  return NextResponse.json(result.rows);
 }
 
 export async function POST(request: NextRequest) {
- const token = request.headers.get('authorization')?.replace('Bearer ', '');
- if (!token) return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
+  const user = await getCurrentUser();
+  if (!user || user.role !== 'admin_liga') {
+    return NextResponse.json({ error: 'Não autorizado' }, { status: 403 });
+  }
 
- const user = await getUserFromToken(token);
- if (!user) return NextResponse.json({ error: 'Token inválido ou usuário suspenso' }, { status: 401 });
+  try {
+    const body = await request.json();
+    const parsed = teamSchema.safeParse(body);
 
- try {
- const body = await request.json();
- const validated = createTeamSchema.parse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.errors[0]?.message || 'Dados inválidos' },
+        { status: 400 }
+      );
+    }
 
- if (user.role === 'admin_liga' && !(await userHasLeagueAccess(user.id, validated.league_id))) {
- return NextResponse.json({ error: 'Acesso negado a esta liga' }, { status: 403 });
- }
+    await initDatabase();
 
- const db = getDb();
- const leagueResult = await db.execute({ sql: 'SELECT id, status FROM leagues WHERE id = ?', args: [validated.league_id] });
- const league = leagueResult.rows[0] as unknown as { id: number; status: string } | undefined;
- if (!league) return NextResponse.json({ error: 'Liga não encontrada' }, { status: 400 });
- if (league.status !== 'active') return NextResponse.json({ error: 'Liga não está ativa' }, { status: 400 });
+    // Get admin's league
+    const leagueResult = await dbExec('SELECT id FROM leagues WHERE responsible_user_id = ? LIMIT 1', [user.id]);
+    const league = leagueResult.rows[0] as Record<string, unknown> | undefined;
+    if (!league) {
+      return NextResponse.json({ error: 'Nenhuma liga vinculada' }, { status: 400 });
+    }
 
- const result = await db.execute({
- sql: `INSERT INTO teams (name, short_name, shield_url, league_id, city, neighborhood, founded_year, president_name, responsible_name, phone, email, colors, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
- args: [
- validated.name.trim(), validated.short_name?.trim() || null, validated.shield_url || null,
- validated.league_id, validated.city || null, validated.neighborhood || null,
- validated.founded_year || null, validated.president_name || null, validated.responsible_name || null,
- validated.phone || null, validated.email || null, validated.colors || null, validated.notes || null,
- ],
- });
+    const data = parsed.data;
+    const result = await dbExec(
+      `INSERT INTO teams (league_id, name, short_name, logo_url, city, founded_year, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [league.id as number, data.name, data.short_name ?? null, data.logo_url ?? null, data.city ?? null, data.founded_year ?? null, data.status]
+    );
 
- const teamId = Number((result as any).lastInsertRowid);
- const teamResult = await db.execute({ sql: 'SELECT * FROM teams WHERE id = ?', args: [teamId] });
- const team = teamResult.rows[0] as unknown as Team;
+    const teamId = Number(result.lastInsertRowid ?? 0);
+    await logAudit(user.id, 'CREATE_TEAM', 'team', teamId, `Created team: ${data.name}`);
 
- await logAudit(user.id, 'CREATE_TEAM', 'team', teamId, `Created team: ${team.name} in league ${validated.league_id}`, request.headers.get('x-forwarded-for'));
-
- return NextResponse.json({ team }, { status: 201 });
- } catch (error) {
- if (error instanceof z.ZodError) {
- return NextResponse.json({ error: error.errors[0].message }, { status: 400 });
- }
- console.error('Error creating team:', error);
- return NextResponse.json({ error: 'Erro interno do servidor' }, { status: 500 });
- }
+    const newTeam = await dbExec('SELECT * FROM teams WHERE id = ?', [teamId]);
+    return NextResponse.json(newTeam.rows[0], { status: 201 });
+  } catch (error) {
+    console.error('Create team error:', error);
+    return NextResponse.json({ error: 'Erro ao criar equipe' }, { status: 500 });
+  }
 }

@@ -1,929 +1,324 @@
 import { createClient, type Client } from '@libsql/client';
 import bcrypt from 'bcryptjs';
+import type { User, UserRole, AuditLog } from './types';
 
-const dbUrl = process.env.DATABASE_URL || 'file:./data/league.db';
-const dbAuthToken = process.env.TURSO_AUTH_TOKEN;
-
-let db: Client;
+let db: Client | null = null;
 
 export function getDb(): Client {
- if (!db) {
- db = createClient({
- url: dbUrl,
- ...(dbAuthToken ? { authToken: dbAuthToken } : {}),
- });
- }
- return db;
+  if (!db) {
+    const url = process.env.DATABASE_URL;
+    const token = process.env.TURSO_AUTH_TOKEN;
+
+    if (!url) {
+      throw new Error('DATABASE_URL environment variable is required');
+    }
+    if (!token) {
+      throw new Error('TURSO_AUTH_TOKEN environment variable is required');
+    }
+
+    db = createClient({
+      url,
+      authToken: token,
+    });
+  }
+  return db;
 }
 
-// Wrapper que aceita unknown[] como args (resolve incompatibilidade com @libsql/client InArgs)
-export async function dbExec(sql: string, args: unknown[]): Promise<{ rows: any[]; lastInsertRowid?: bigint; changes?: number }> {
- const client = getDb();
- const result = await client.execute({ sql, args: args as any[] });
- return result as any;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function dbExec(
+  sql: string,
+  args: any[] = []
+): Promise<{ rows: Record<string, unknown>[]; lastInsertRowid?: bigint; changes?: number }> {
+  const client = getDb();
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const result = await client.execute({ sql, args: args as any });
+  return {
+    rows: result.rows.map((row) => row as Record<string, unknown>),
+    lastInsertRowid: result.lastInsertRowid,
+    changes: result.rowsAffected,
+  };
 }
+
+let initialized = false;
 
 export async function initDatabase(): Promise<void> {
- const db = getDb();
+  if (initialized) return;
 
- await db.executeMultiple(`
- CREATE TABLE IF NOT EXISTS users (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- email TEXT UNIQUE NOT NULL,
- password_hash TEXT NOT NULL,
- name TEXT NOT NULL,
- role TEXT NOT NULL CHECK(role IN ('superadmin', 'admin_liga')),
- status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'suspended')),
- last_login_at DATETIME,
- created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
- );
+  const client = getDb();
 
- CREATE TABLE IF NOT EXISTS leagues (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- name TEXT NOT NULL,
- short_name TEXT,
- logo_url TEXT,
- description TEXT,
- city TEXT,
- state TEXT,
- country TEXT DEFAULT 'Brasil',
- contact_person TEXT,
- contact_phone TEXT,
- contact_email TEXT,
- responsible_user_id INTEGER,
- status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'suspended', 'archived')),
- created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- FOREIGN KEY (responsible_user_id) REFERENCES users(id) ON DELETE SET NULL
- );
+  await client.executeMultiple(`
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      email TEXT UNIQUE NOT NULL,
+      password_hash TEXT NOT NULL,
+      name TEXT NOT NULL,
+      role TEXT NOT NULL CHECK(role IN ('superadmin', 'admin_liga')),
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'suspended')),
+      last_login_at DATETIME,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
 
- CREATE TABLE IF NOT EXISTS league_users (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- user_id INTEGER NOT NULL,
- league_id INTEGER NOT NULL,
- role TEXT NOT NULL CHECK(role IN ('admin', 'operator', 'collaborator')),
- permissions TEXT DEFAULT '{}',
- created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
- FOREIGN KEY (league_id) REFERENCES leagues(id) ON DELETE CASCADE,
- UNIQUE(user_id, league_id)
- );
+    CREATE TABLE IF NOT EXISTS leagues (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      short_name TEXT,
+      logo_url TEXT,
+      description TEXT,
+      city TEXT,
+      state TEXT,
+      country TEXT DEFAULT 'Brasil',
+      contact_person TEXT,
+      contact_phone TEXT,
+      contact_email TEXT,
+      responsible_user_id INTEGER,
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'suspended', 'archived')),
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (responsible_user_id) REFERENCES users(id) ON DELETE SET NULL
+    );
 
- CREATE TABLE IF NOT EXISTS sports (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- name TEXT NOT NULL UNIQUE,
- icon TEXT,
- created_at DATETIME DEFAULT CURRENT_TIMESTAMP
- );
+    CREATE TABLE IF NOT EXISTS sports (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      slug TEXT UNIQUE NOT NULL,
+      rules_config TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
 
- CREATE TABLE IF NOT EXISTS sport_configs (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- sport_id INTEGER NOT NULL,
- config_key TEXT NOT NULL,
- config_value TEXT NOT NULL,
- description TEXT,
- created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- FOREIGN KEY (sport_id) REFERENCES sports(id) ON DELETE CASCADE,
- UNIQUE(sport_id, config_key)
- );
+    CREATE TABLE IF NOT EXISTS teams (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      league_id INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      short_name TEXT,
+      logo_url TEXT,
+      city TEXT,
+      founded_year INTEGER,
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'inactive', 'suspended')),
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (league_id) REFERENCES leagues(id) ON DELETE CASCADE
+    );
 
- CREATE TABLE IF NOT EXISTS league_sports (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- league_id INTEGER NOT NULL,
- sport_id INTEGER NOT NULL,
- custom_config TEXT DEFAULT '{}',
- created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- FOREIGN KEY (league_id) REFERENCES leagues(id) ON DELETE CASCADE,
- FOREIGN KEY (sport_id) REFERENCES sports(id) ON DELETE CASCADE,
- UNIQUE(league_id, sport_id)
- );
+    CREATE TABLE IF NOT EXISTS athletes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      team_id INTEGER NOT NULL,
+      full_name TEXT NOT NULL,
+      nickname TEXT,
+      position TEXT NOT NULL,
+      jersey_number INTEGER,
+      preferred_foot TEXT CHECK(preferred_foot IN ('direito', 'esquerdo', 'ambos')),
+      date_of_birth DATE,
+      height_cm INTEGER,
+      weight_kg REAL,
+      status TEXT NOT NULL DEFAULT 'ativo' CHECK(status IN ('ativo', 'lesionado', 'suspenso', 'transferencia', 'aposentado')),
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+    );
 
- CREATE TABLE IF NOT EXISTS seasons (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- name TEXT NOT NULL,
- league_id INTEGER NOT NULL,
- start_date DATE,
- end_date DATE,
- status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'archived')),
- created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- FOREIGN KEY (league_id) REFERENCES leagues(id) ON DELETE CASCADE,
- UNIQUE(name, league_id)
- );
+    CREATE TABLE IF NOT EXISTS staff (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      team_id INTEGER NOT NULL,
+      full_name TEXT NOT NULL,
+      role TEXT NOT NULL,
+      category TEXT NOT NULL CHECK(category IN ('dirigente', 'comissao_tecnica')),
+      start_date DATE,
+      end_date DATE,
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'inactive')),
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+    );
 
- CREATE TABLE IF NOT EXISTS teams (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- name TEXT NOT NULL,
- short_name TEXT,
- shield_url TEXT,
- league_id INTEGER NOT NULL,
- city TEXT,
- neighborhood TEXT,
- founded_year INTEGER,
- president_name TEXT,
- responsible_name TEXT,
- phone TEXT,
- email TEXT,
- colors TEXT,
- notes TEXT,
- status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'suspended', 'archived')),
- created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- FOREIGN KEY (league_id) REFERENCES leagues(id) ON DELETE CASCADE
- );
+    CREATE TABLE IF NOT EXISTS competitions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      league_id INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      season TEXT NOT NULL,
+      format TEXT NOT NULL CHECK(format IN ('pontos_corridos', 'mata_mata', 'hibrido')),
+      status TEXT NOT NULL DEFAULT 'planejamento' CHECK(status IN ('planejamento', 'inscricoes_abertas', 'em_andamento', 'pausada', 'finalizada', 'cancelada')),
+      regulations TEXT,
+      points_win INTEGER DEFAULT 3,
+      points_draw INTEGER DEFAULT 1,
+      points_loss INTEGER DEFAULT 0,
+      start_date DATE,
+      end_date DATE,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (league_id) REFERENCES leagues(id) ON DELETE CASCADE
+    );
 
- CREATE TABLE IF NOT EXISTS athletes (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- name TEXT NOT NULL,
- sport_name TEXT,
- photo_url TEXT,
- birth_date DATE,
- document TEXT,
- origin_city TEXT,
- phone TEXT,
- team_id INTEGER,
- league_id INTEGER NOT NULL,
- jersey_number INTEGER,
- position TEXT,
- dominant_foot TEXT CHECK(dominant_foot IN ('left', 'right', 'both', NULL)),
- status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'injured', 'suspended', 'free_agent', 'retired')),
- created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE SET NULL,
- FOREIGN KEY (league_id) REFERENCES leagues(id) ON DELETE CASCADE
- );
+    CREATE TABLE IF NOT EXISTS competition_teams (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      competition_id INTEGER NOT NULL,
+      team_id INTEGER NOT NULL,
+      group_name TEXT,
+      status TEXT NOT NULL DEFAULT 'pendente' CHECK(status IN ('pendente', 'aprovada', 'rejeitada')),
+      registered_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (competition_id) REFERENCES competitions(id) ON DELETE CASCADE,
+      FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE,
+      UNIQUE(competition_id, team_id)
+    );
 
- CREATE TABLE IF NOT EXISTS athlete_history (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- athlete_id INTEGER NOT NULL,
- team_id INTEGER,
- league_id INTEGER NOT NULL,
- competition_id INTEGER,
- season TEXT,
- start_date DATE NOT NULL,
- end_date DATE,
- jersey_number INTEGER,
- position TEXT,
- appearances INTEGER DEFAULT 0,
- goals INTEGER DEFAULT 0,
- assists INTEGER DEFAULT 0,
- yellow_cards INTEGER DEFAULT 0,
- red_cards INTEGER DEFAULT 0,
- notes TEXT,
- created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- FOREIGN KEY (athlete_id) REFERENCES athletes(id) ON DELETE CASCADE,
- FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE SET NULL,
- FOREIGN KEY (league_id) REFERENCES leagues(id) ON DELETE CASCADE,
- FOREIGN KEY (competition_id) REFERENCES competitions(id) ON DELETE SET NULL
- );
+    CREATE TABLE IF NOT EXISTS matches (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      competition_id INTEGER NOT NULL,
+      home_team_id INTEGER NOT NULL,
+      away_team_id INTEGER NOT NULL,
+      match_date DATETIME,
+      venue TEXT,
+      round INTEGER,
+      group_name TEXT,
+      stage TEXT DEFAULT 'group',
+      home_score INTEGER,
+      away_score INTEGER,
+      status TEXT NOT NULL DEFAULT 'scheduled' CHECK(status IN ('scheduled', 'in_progress', 'finished', 'cancelled', 'postponed')),
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (competition_id) REFERENCES competitions(id) ON DELETE CASCADE,
+      FOREIGN KEY (home_team_id) REFERENCES teams(id) ON DELETE CASCADE,
+      FOREIGN KEY (away_team_id) REFERENCES teams(id) ON DELETE CASCADE
+    );
 
- CREATE TABLE IF NOT EXISTS staff (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- name TEXT NOT NULL,
- team_id INTEGER NOT NULL,
- league_id INTEGER NOT NULL,
- category TEXT NOT NULL CHECK(category IN ('dirigente', 'comissao_tecnica')),
- role TEXT NOT NULL,
- start_date DATE,
- end_date DATE,
- phone TEXT,
- email TEXT,
- status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'inactive')),
- created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE,
- FOREIGN KEY (league_id) REFERENCES leagues(id) ON DELETE CASCADE
- );
+    CREATE TABLE IF NOT EXISTS match_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      match_id INTEGER NOT NULL,
+      athlete_id INTEGER,
+      team_id INTEGER NOT NULL,
+      event_type TEXT NOT NULL CHECK(event_type IN ('goal', 'assist', 'yellow_card', 'red_card', 'substitution_in', 'substitution_out', 'own_goal', 'penalty_goal', 'penalty_miss')),
+      minute INTEGER,
+      details TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (match_id) REFERENCES matches(id) ON DELETE CASCADE,
+      FOREIGN KEY (athlete_id) REFERENCES athletes(id) ON DELETE SET NULL,
+      FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE
+    );
 
- CREATE TABLE IF NOT EXISTS competitions (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- name TEXT NOT NULL,
- league_id INTEGER NOT NULL,
- sport_id INTEGER,
- season_id INTEGER,
- category TEXT,
- age_range TEXT,
- regulations TEXT,
- logo_url TEXT,
- format_type TEXT NOT NULL DEFAULT 'round_robin' CHECK(format_type IN ('round_robin', 'groups_knockout', 'knockout', 'double_knockout', 'friendly')),
- max_teams INTEGER,
- points_win INTEGER DEFAULT 3,
- points_draw INTEGER DEFAULT 1,
- points_loss INTEGER DEFAULT 0,
- tiebreakers TEXT DEFAULT '["points","wins","goal_difference","goals_for"]',
- status TEXT DEFAULT 'planning' CHECK(status IN ('planning', 'registrations_open', 'registrations_closed', 'ongoing', 'finished', 'cancelled')),
- start_date DATE,
- end_date DATE,
- created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- FOREIGN KEY (league_id) REFERENCES leagues(id) ON DELETE CASCADE,
- FOREIGN KEY (sport_id) REFERENCES sports(id) ON DELETE SET NULL,
- FOREIGN KEY (season_id) REFERENCES seasons(id) ON DELETE SET NULL
- );
+    CREATE TABLE IF NOT EXISTS transfers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      athlete_id INTEGER NOT NULL,
+      from_team_id INTEGER NOT NULL,
+      to_team_id INTEGER NOT NULL,
+      transfer_date DATE NOT NULL,
+      type TEXT NOT NULL CHECK(type IN ('definitiva', 'emprestimo', 'livre')),
+      fee REAL,
+      status TEXT NOT NULL DEFAULT 'pendente' CHECK(status IN ('pendente', 'aprovada', 'rejeitada')),
+      approved_by INTEGER,
+      notes TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (athlete_id) REFERENCES athletes(id) ON DELETE CASCADE,
+      FOREIGN KEY (from_team_id) REFERENCES teams(id) ON DELETE CASCADE,
+      FOREIGN KEY (to_team_id) REFERENCES teams(id) ON DELETE CASCADE,
+      FOREIGN KEY (approved_by) REFERENCES users(id) ON DELETE SET NULL
+    );
 
- CREATE TABLE IF NOT EXISTS competition_groups (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- competition_id INTEGER NOT NULL,
- name TEXT NOT NULL,
- phase TEXT NOT NULL DEFAULT 'group',
- sort_order INTEGER DEFAULT 0,
- created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- FOREIGN KEY (competition_id) REFERENCES competitions(id) ON DELETE CASCADE
- );
+    CREATE TABLE IF NOT EXISTS awards (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      competition_id INTEGER NOT NULL,
+      award_type TEXT NOT NULL CHECK(award_type IN ('campeao', 'vice_campeao', 'terceiro_lugar', 'artilheiro', 'melhor_goleiro', 'melhor_defensor', 'fair_play', 'revelacao')),
+      recipient_team_id INTEGER,
+      recipient_athlete_id INTEGER,
+      value REAL,
+      description TEXT,
+      awarded_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (competition_id) REFERENCES competitions(id) ON DELETE CASCADE,
+      FOREIGN KEY (recipient_team_id) REFERENCES teams(id) ON DELETE SET NULL,
+      FOREIGN KEY (recipient_athlete_id) REFERENCES athletes(id) ON DELETE SET NULL
+    );
 
- CREATE TABLE IF NOT EXISTS team_registrations (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- team_id INTEGER NOT NULL,
- competition_id INTEGER NOT NULL,
- group_id INTEGER,
- registered_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- approved_by INTEGER,
- approved_at DATETIME,
- status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'rejected', 'cancelled')),
- notes TEXT,
- FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE,
- FOREIGN KEY (competition_id) REFERENCES competitions(id) ON DELETE CASCADE,
- FOREIGN KEY (group_id) REFERENCES competition_groups(id) ON DELETE SET NULL,
- FOREIGN KEY (approved_by) REFERENCES users(id) ON DELETE SET NULL,
- UNIQUE(team_id, competition_id)
- );
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      action TEXT NOT NULL,
+      entity_type TEXT NOT NULL,
+      entity_id INTEGER,
+      details TEXT,
+      ip_address TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
 
- CREATE TABLE IF NOT EXISTS athlete_registrations (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- athlete_id INTEGER NOT NULL,
- team_registration_id INTEGER NOT NULL,
- competition_id INTEGER NOT NULL,
- jersey_number INTEGER,
- position TEXT,
- status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'ineligible', 'suspended', 'removed')),
- registered_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- FOREIGN KEY (athlete_id) REFERENCES athletes(id) ON DELETE CASCADE,
- FOREIGN KEY (team_registration_id) REFERENCES team_registrations(id) ON DELETE CASCADE,
- FOREIGN KEY (competition_id) REFERENCES competitions(id) ON DELETE CASCADE,
- UNIQUE(athlete_id, competition_id)
- );
+    CREATE TABLE IF NOT EXISTS notifications (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      title TEXT NOT NULL,
+      message TEXT NOT NULL,
+      type TEXT NOT NULL DEFAULT 'info' CHECK(type IN ('info', 'success', 'warning', 'error')),
+      read INTEGER DEFAULT 0,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
 
- CREATE TABLE IF NOT EXISTS matches (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- competition_id INTEGER NOT NULL,
- group_id INTEGER,
- phase TEXT DEFAULT 'group',
- round INTEGER,
- home_team_id INTEGER NOT NULL,
- away_team_id INTEGER NOT NULL,
- match_date DATETIME NOT NULL,
- venue TEXT,
- referees TEXT,
- home_score INTEGER,
- away_score INTEGER,
- status TEXT DEFAULT 'scheduled' CHECK(status IN ('scheduled', 'confirmed', 'in_progress', 'halftime', 'finished', 'postponed', 'cancelled', 'suspended')),
- confirmed_at DATETIME,
- confirmed_by INTEGER,
- notes TEXT,
- created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- FOREIGN KEY (competition_id) REFERENCES competitions(id) ON DELETE CASCADE,
- FOREIGN KEY (group_id) REFERENCES competition_groups(id) ON DELETE SET NULL,
- FOREIGN KEY (home_team_id) REFERENCES teams(id),
- FOREIGN KEY (away_team_id) REFERENCES teams(id),
- FOREIGN KEY (confirmed_by) REFERENCES users(id) ON DELETE SET NULL
- );
+    CREATE TABLE IF NOT EXISTS system_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
 
- CREATE TABLE IF NOT EXISTS match_events (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- match_id INTEGER NOT NULL,
- athlete_id INTEGER,
- team_id INTEGER NOT NULL,
- event_type TEXT NOT NULL CHECK(event_type IN ('goal', 'own_goal', 'assist', 'yellow_card', 'red_card', 'second_yellow', 'substitution_in', 'substitution_out', 'penalty_missed', 'penalty_scored')),
- minute INTEGER,
- extra_minute INTEGER,
- related_athlete_id INTEGER,
- details TEXT,
- created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- FOREIGN KEY (match_id) REFERENCES matches(id) ON DELETE CASCADE,
- FOREIGN KEY (athlete_id) REFERENCES athletes(id) ON DELETE SET NULL,
- FOREIGN KEY (team_id) REFERENCES teams(id),
- FOREIGN KEY (related_athlete_id) REFERENCES athletes(id) ON DELETE SET NULL
- );
+  // Seed superadmin se tabela users estiver vazia
+  const usersResult = await client.execute({ sql: 'SELECT COUNT(*) as count FROM users', args: [] });
+  const userCount = Number((usersResult.rows[0] as Record<string, unknown>)?.count ?? 0);
 
- CREATE TABLE IF NOT EXISTS disciplinary_records (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- athlete_id INTEGER NOT NULL,
- competition_id INTEGER NOT NULL,
- match_id INTEGER,
- record_type TEXT NOT NULL CHECK(record_type IN ('yellow_card', 'red_card', 'warning', 'suspension', 'fine', 'other')),
- description TEXT,
- suspension_matches INTEGER DEFAULT 0,
- suspension_start_date DATE,
- suspension_end_date DATE,
- issued_by INTEGER,
- issued_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- resolved_at DATETIME,
- appeal_notes TEXT,
- FOREIGN KEY (athlete_id) REFERENCES athletes(id) ON DELETE CASCADE,
- FOREIGN KEY (competition_id) REFERENCES competitions(id) ON DELETE CASCADE,
- FOREIGN KEY (match_id) REFERENCES matches(id) ON DELETE SET NULL,
- FOREIGN KEY (issued_by) REFERENCES users(id) ON DELETE SET NULL
- );
+  if (userCount === 0) {
+    const superadminEmail = process.env.SUPERADMIN_EMAIL;
+    const superadminPassword = process.env.SUPERADMIN_PASSWORD;
 
- CREATE TABLE IF NOT EXISTS suspension_rules (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- competition_id INTEGER NOT NULL,
- rule_type TEXT NOT NULL CHECK(rule_type IN ('yellow_card_accumulation', 'red_card_auto', 'custom')),
- threshold INTEGER NOT NULL DEFAULT 3,
- suspension_matches INTEGER NOT NULL DEFAULT 1,
- description TEXT,
- created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- FOREIGN KEY (competition_id) REFERENCES competitions(id) ON DELETE CASCADE
- );
+    if (!superadminEmail || !superadminPassword) {
+      console.warn('SUPERADMIN_EMAIL e SUPERADMIN_PASSWORD não configurados. Seed ignorado.');
+    } else {
+      const hash = bcrypt.hashSync(superadminPassword, 12);
+      await client.execute({
+        sql: "INSERT INTO users (email, password_hash, name, role, status) VALUES (?, ?, ?, 'superadmin', 'active')",
+        args: [superadminEmail.toLowerCase().trim(), hash, 'Super Administrador'],
+      });
+      console.log(`Superadmin criado: ${superadminEmail}`);
+    }
+  }
 
- CREATE TABLE IF NOT EXISTS awards (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- competition_id INTEGER NOT NULL,
- award_type TEXT NOT NULL CHECK(award_type IN ('champion', 'runner_up', 'third_place', 'top_scorer', 'best_player', 'best_goalkeeper', 'fair_play', 'custom')),
- team_id INTEGER,
- athlete_id INTEGER,
- custom_label TEXT,
- awarded_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- FOREIGN KEY (competition_id) REFERENCES competitions(id) ON DELETE CASCADE,
- FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE SET NULL,
- FOREIGN KEY (athlete_id) REFERENCES athletes(id) ON DELETE SET NULL
- );
-
- CREATE TABLE IF NOT EXISTS transfers (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- athlete_id INTEGER NOT NULL,
- from_team_id INTEGER,
- to_team_id INTEGER NOT NULL,
- league_id INTEGER NOT NULL,
- transfer_date DATETIME DEFAULT CURRENT_TIMESTAMP,
- approved_by INTEGER,
- status TEXT DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'rejected')),
- notes TEXT,
- created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- FOREIGN KEY (athlete_id) REFERENCES athletes(id) ON DELETE CASCADE,
- FOREIGN KEY (from_team_id) REFERENCES teams(id) ON DELETE SET NULL,
- FOREIGN KEY (to_team_id) REFERENCES teams(id),
- FOREIGN KEY (league_id) REFERENCES leagues(id) ON DELETE CASCADE,
- FOREIGN KEY (approved_by) REFERENCES users(id) ON DELETE SET NULL
- );
-
- CREATE TABLE IF NOT EXISTS notifications (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- user_id INTEGER NOT NULL,
- league_id INTEGER,
- type TEXT NOT NULL CHECK(type IN ('info', 'success', 'warning', 'alert')),
- title TEXT NOT NULL,
- message TEXT NOT NULL,
- entity_type TEXT,
- entity_id INTEGER,
- is_read INTEGER NOT NULL DEFAULT 0,
- created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
- FOREIGN KEY (league_id) REFERENCES leagues(id) ON DELETE CASCADE
- );
-
- CREATE TABLE IF NOT EXISTS audit_logs (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- user_id INTEGER,
- action TEXT NOT NULL,
- entity_type TEXT NOT NULL,
- entity_id INTEGER,
- details TEXT,
- ip_address TEXT,
- created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
- FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
- );
-
- CREATE INDEX IF NOT EXISTS idx_league_users_user ON league_users(user_id);
- CREATE INDEX IF NOT EXISTS idx_league_users_league ON league_users(league_id);
- CREATE INDEX IF NOT EXISTS idx_teams_league ON teams(league_id);
- CREATE INDEX IF NOT EXISTS idx_teams_status ON teams(status);
- CREATE INDEX IF NOT EXISTS idx_athletes_league ON athletes(league_id);
- CREATE INDEX IF NOT EXISTS idx_athletes_team ON athletes(team_id);
- CREATE INDEX IF NOT EXISTS idx_athletes_document ON athletes(document);
- CREATE INDEX IF NOT EXISTS idx_athlete_history_athlete ON athlete_history(athlete_id);
- CREATE INDEX IF NOT EXISTS idx_staff_team ON staff(team_id);
- CREATE INDEX IF NOT EXISTS idx_staff_league ON staff(league_id);
- CREATE INDEX IF NOT EXISTS idx_competitions_league ON competitions(league_id);
- CREATE INDEX IF NOT EXISTS idx_matches_competition ON matches(competition_id);
- CREATE INDEX IF NOT EXISTS idx_transfers_league ON transfers(league_id);
- CREATE INDEX IF NOT EXISTS idx_transfers_athlete ON transfers(athlete_id);
- CREATE INDEX IF NOT EXISTS idx_audit_logs_user ON audit_logs(user_id);
- CREATE INDEX IF NOT EXISTS idx_audit_logs_entity ON audit_logs(entity_type, entity_id);
- CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at);
- CREATE INDEX IF NOT EXISTS idx_seasons_league ON seasons(league_id);
- CREATE INDEX IF NOT EXISTS idx_competitions_season ON competitions(season_id);
- CREATE INDEX IF NOT EXISTS idx_competitions_status ON competitions(status);
- CREATE INDEX IF NOT EXISTS idx_competition_groups_competition ON competition_groups(competition_id);
- CREATE INDEX IF NOT EXISTS idx_team_registrations_competition ON team_registrations(competition_id);
- CREATE INDEX IF NOT EXISTS idx_team_registrations_team ON team_registrations(team_id);
- CREATE INDEX IF NOT EXISTS idx_athlete_registrations_competition ON athlete_registrations(competition_id);
- CREATE INDEX IF NOT EXISTS idx_athlete_registrations_athlete ON athlete_registrations(athlete_id);
- CREATE INDEX IF NOT EXISTS idx_matches_group ON matches(group_id);
- CREATE INDEX IF NOT EXISTS idx_matches_status ON matches(status);
- CREATE INDEX IF NOT EXISTS idx_matches_date ON matches(match_date);
- CREATE INDEX IF NOT EXISTS idx_match_events_match ON match_events(match_id);
- CREATE INDEX IF NOT EXISTS idx_match_events_athlete ON match_events(athlete_id);
- CREATE INDEX IF NOT EXISTS idx_disciplinary_athlete ON disciplinary_records(athlete_id);
- CREATE INDEX IF NOT EXISTS idx_disciplinary_competition ON disciplinary_records(competition_id);
- CREATE INDEX IF NOT EXISTS idx_suspension_rules_competition ON suspension_rules(competition_id);
- CREATE INDEX IF NOT EXISTS idx_awards_competition ON awards(competition_id);
- CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id);
- CREATE INDEX IF NOT EXISTS idx_notifications_read ON notifications(user_id, is_read);
- CREATE INDEX IF NOT EXISTS idx_notifications_league ON notifications(league_id);
- `);
-
- // Seed superadmin se não existir
- const superadminResult = await db.execute("SELECT COUNT(*) as count FROM users WHERE role = 'superadmin'");
- const superadminCount = Number(superadminResult.rows[0]?.count ?? 0);
- if (superadminCount === 0) {
- const defaultEmail = process.env.SUPERADMIN_EMAIL || 'admin@leaguemanager.com';
- const defaultPassword = process.env.SUPERADMIN_PASSWORD || 'ChangeMe123!';
- const hash = bcrypt.hashSync(defaultPassword, 12);
-
- await db.execute({
- sql: "INSERT INTO users (email, password_hash, name, role, status) VALUES (?, ?, ?, 'superadmin', 'active')",
- args: [defaultEmail.toLowerCase(), hash, 'Super Administrador'],
- });
-
- console.log(`[SEED] Superadmin criado: ${defaultEmail}`);
- }
-
- // Seed modalidades padrão se vazio
- const sportsResult = await db.execute("SELECT COUNT(*) as count FROM sports");
- const sportsCount = Number(sportsResult.rows[0]?.count ?? 0);
- if (sportsCount === 0) {
- const defaultSports = [
- 'Futebol', 'Futsal', 'Futebol Society',
- 'Basquete', 'Vôlei', 'Handebol',
- 'Tênis de Mesa', 'E-Sports'
- ];
- for (const sport of defaultSports) {
- await db.execute({ sql: "INSERT INTO sports (name) VALUES (?)", args: [sport] });
- }
- }
-}
-
-// ===== TYPES =====
-
-export type UserRole = 'superadmin' | 'admin_liga';
-export type UserStatus = 'active' | 'suspended';
-export type LeagueUserRole = 'admin' | 'operator' | 'collaborator';
-export type LeagueStatus = 'active' | 'suspended' | 'archived';
-export type SeasonStatus = 'active' | 'archived';
-export type TeamStatus = 'active' | 'suspended' | 'archived';
-export type AthleteStatus = 'active' | 'injured' | 'suspended' | 'free_agent' | 'retired';
-export type StaffCategory = 'dirigente' | 'comissao_tecnica';
-export type StaffStatus = 'active' | 'inactive';
-export type CompetitionFormatType = 'round_robin' | 'groups_knockout' | 'knockout' | 'double_knockout' | 'friendly';
-export type CompetitionStatus = 'planning' | 'registrations_open' | 'registrations_closed' | 'ongoing' | 'finished' | 'cancelled';
-export type TeamRegistrationStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
-export type AthleteRegistrationStatus = 'active' | 'ineligible' | 'suspended' | 'removed';
-export type MatchStatus = 'scheduled' | 'confirmed' | 'in_progress' | 'halftime' | 'finished' | 'postponed' | 'cancelled' | 'suspended';
-export type MatchEventType = 'goal' | 'own_goal' | 'assist' | 'yellow_card' | 'red_card' | 'second_yellow' | 'substitution_in' | 'substitution_out' | 'penalty_missed' | 'penalty_scored';
-export type DisciplinaryRecordType = 'yellow_card' | 'red_card' | 'warning' | 'suspension' | 'fine' | 'other';
-export type SuspensionRuleType = 'yellow_card_accumulation' | 'red_card_auto' | 'custom';
-export type AwardType = 'champion' | 'runner_up' | 'third_place' | 'top_scorer' | 'best_player' | 'best_goalkeeper' | 'fair_play' | 'custom';
-export type TransferStatus = 'pending' | 'approved' | 'rejected';
-
-export type User = {
- id: number;
- email: string;
- password_hash: string;
- name: string;
- role: UserRole;
- status: UserStatus;
- last_login_at: string | null;
- created_at: string;
- updated_at: string;
-};
-
-export type League = {
- id: number;
- name: string;
- short_name: string | null;
- logo_url: string | null;
- description: string | null;
- city: string | null;
- state: string | null;
- country: string | null;
- contact_person: string | null;
- contact_phone: string | null;
- contact_email: string | null;
- responsible_user_id: number | null;
- status: LeagueStatus;
- created_at: string;
- updated_at: string;
-};
-
-export type LeagueUser = {
- id: number;
- user_id: number;
- league_id: number;
- role: LeagueUserRole;
- permissions: string;
- created_at: string;
-};
-
-export type Sport = {
- id: number;
- name: string;
- icon: string | null;
- created_at: string;
-};
-
-export type SportConfig = {
- id: number;
- sport_id: number;
- config_key: string;
- config_value: string;
- description: string | null;
- created_at: string;
-};
-
-export type LeagueSport = {
- id: number;
- league_id: number;
- sport_id: number;
- custom_config: string;
- created_at: string;
-};
-
-export type Season = {
- id: number;
- name: string;
- league_id: number;
- start_date: string | null;
- end_date: string | null;
- status: SeasonStatus;
- created_at: string;
-};
-
-export type Team = {
- id: number;
- name: string;
- short_name: string | null;
- shield_url: string | null;
- league_id: number;
- city: string | null;
- neighborhood: string | null;
- founded_year: number | null;
- president_name: string | null;
- responsible_name: string | null;
- phone: string | null;
- email: string | null;
- colors: string | null;
- notes: string | null;
- status: TeamStatus;
- created_at: string;
- updated_at: string;
-};
-
-export type Athlete = {
- id: number;
- name: string;
- sport_name: string | null;
- photo_url: string | null;
- birth_date: string | null;
- document: string | null;
- origin_city: string | null;
- phone: string | null;
- team_id: number | null;
- league_id: number;
- jersey_number: number | null;
- position: string | null;
- dominant_foot: 'left' | 'right' | 'both' | null;
- status: AthleteStatus;
- created_at: string;
- updated_at: string;
-};
-
-export type AthleteHistory = {
- id: number;
- athlete_id: number;
- team_id: number | null;
- league_id: number;
- competition_id: number | null;
- season: string | null;
- start_date: string;
- end_date: string | null;
- jersey_number: number | null;
- position: string | null;
- appearances: number;
- goals: number;
- assists: number;
- yellow_cards: number;
- red_cards: number;
- notes: string | null;
- created_at: string;
-};
-
-export type Staff = {
- id: number;
- name: string;
- team_id: number;
- league_id: number;
- category: StaffCategory;
- role: string;
- start_date: string | null;
- end_date: string | null;
- phone: string | null;
- email: string | null;
- status: StaffStatus;
- created_at: string;
- updated_at: string;
-};
-
-export type Competition = {
- id: number;
- name: string;
- league_id: number;
- sport_id: number | null;
- season_id: number | null;
- category: string | null;
- age_range: string | null;
- regulations: string | null;
- logo_url: string | null;
- format_type: CompetitionFormatType;
- max_teams: number | null;
- points_win: number;
- points_draw: number;
- points_loss: number;
- tiebreakers: string;
- status: CompetitionStatus;
- start_date: string | null;
- end_date: string | null;
- created_at: string;
- updated_at: string;
-};
-
-export type CompetitionGroup = {
- id: number;
- competition_id: number;
- name: string;
- phase: string;
- sort_order: number;
- created_at: string;
-};
-
-export type TeamRegistration = {
- id: number;
- team_id: number;
- competition_id: number;
- group_id: number | null;
- registered_at: string;
- approved_by: number | null;
- approved_at: string | null;
- status: TeamRegistrationStatus;
- notes: string | null;
-};
-
-export type AthleteRegistration = {
- id: number;
- athlete_id: number;
- team_registration_id: number;
- competition_id: number;
- jersey_number: number | null;
- position: string | null;
- status: AthleteRegistrationStatus;
- registered_at: string;
-};
-
-export type Match = {
- id: number;
- competition_id: number;
- group_id: number | null;
- phase: string;
- round: number | null;
- home_team_id: number;
- away_team_id: number;
- match_date: string;
- venue: string | null;
- referees: string | null;
- home_score: number | null;
- away_score: number | null;
- status: MatchStatus;
- confirmed_at: string | null;
- confirmed_by: number | null;
- notes: string | null;
- created_at: string;
- updated_at: string;
-};
-
-export type MatchEvent = {
- id: number;
- match_id: number;
- athlete_id: number | null;
- team_id: number;
- event_type: MatchEventType;
- minute: number | null;
- extra_minute: number | null;
- related_athlete_id: number | null;
- details: string | null;
- created_at: string;
-};
-
-export type DisciplinaryRecord = {
- id: number;
- athlete_id: number;
- competition_id: number;
- match_id: number | null;
- record_type: DisciplinaryRecordType;
- description: string | null;
- suspension_matches: number;
- suspension_start_date: string | null;
- suspension_end_date: string | null;
- issued_by: number | null;
- issued_at: string;
- resolved_at: string | null;
- appeal_notes: string | null;
-};
-
-export type SuspensionRule = {
- id: number;
- competition_id: number;
- rule_type: SuspensionRuleType;
- threshold: number;
- suspension_matches: number;
- description: string | null;
- created_at: string;
-};
-
-export type Award = {
- id: number;
- competition_id: number;
- award_type: AwardType;
- team_id: number | null;
- athlete_id: number | null;
- custom_label: string | null;
- awarded_at: string;
-};
-
-export type Transfer = {
- id: number;
- athlete_id: number;
- from_team_id: number | null;
- to_team_id: number;
- league_id: number;
- transfer_date: string;
- approved_by: number | null;
- status: TransferStatus;
- notes: string | null;
- created_at: string;
-};
-
-export type Notification = {
- id: number;
- user_id: number;
- league_id: number | null;
- type: 'info' | 'success' | 'warning' | 'alert';
- title: string;
- message: string;
- entity_type: string | null;
- entity_id: number | null;
- is_read: number;
- created_at: string;
-};
-
-export type AuditLog = {
- id: number;
- user_id: number | null;
- action: string;
- entity_type: string;
- entity_id: number | null;
- details: string | null;
- ip_address: string | null;
- created_at: string;
-};
-
-// ===== HELPERS =====
-
-export async function userHasLeagueAccess(userId: number, leagueId: number): Promise<boolean> {
- const db = getDb();
- const result = await db.execute({
- sql: "SELECT 1 FROM league_users WHERE user_id = ? AND league_id = ?",
- args: [userId, leagueId],
- });
- return result.rows.length > 0;
-}
-
-export async function getUserLeagues(userId: number): Promise<(League & { league_role: LeagueUserRole })[]> {
- const db = getDb();
- const result = await db.execute({
- sql: `SELECT l.*, lu.role as league_role
- FROM leagues l
- JOIN league_users lu ON lu.league_id = l.id
- WHERE lu.user_id = ?
- ORDER BY l.name`,
- args: [userId],
- });
- return result.rows as unknown as (League & { league_role: LeagueUserRole })[];
+  initialized = true;
 }
 
 export async function logAudit(
- userId: number | null,
- action: string,
- entityType: string,
- entityId: number | null,
- details?: string | null,
- ipAddress?: string | null
+  userId: number,
+  action: string,
+  entityType: string,
+  entityId: number | null,
+  details: string | null,
+  ipAddress: string | null = null
 ): Promise<void> {
- const db = getDb();
- await db.execute({
- sql: "INSERT INTO audit_logs (user_id, action, entity_type, entity_id, details, ip_address) VALUES (?, ?, ?, ?, ?, ?)",
- args: [userId, action, entityType, entityId, details || null, ipAddress || null],
- });
+  await dbExec(
+    'INSERT INTO audit_logs (user_id, action, entity_type, entity_id, details, ip_address) VALUES (?, ?, ?, ?, ?, ?)',
+    [userId, action, entityType, entityId, details, ipAddress]
+  );
 }
 
-export async function createNotification(
- userId: number,
- title: string,
- message: string,
- type: 'info' | 'success' | 'warning' | 'alert' = 'info',
- leagueId?: number | null,
- entityType?: string | null,
- entityId?: number | null
-): Promise<void> {
- const db = getDb();
- await db.execute({
- sql: "INSERT INTO notifications (user_id, league_id, type, title, message, entity_type, entity_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
- args: [userId, leagueId || null, type, title, message, entityType || null, entityId || null],
- });
+export async function getUserById(id: number): Promise<User | null> {
+  const result = await dbExec('SELECT * FROM users WHERE id = ?', [id]);
+  const row = result.rows[0];
+  return row ? (row as unknown as User) : null;
 }
 
-export async function notifyLeagueAdmins(
- leagueId: number,
- title: string,
- message: string,
- type: 'info' | 'success' | 'warning' | 'alert' = 'info',
- entityType?: string | null,
- entityId?: number | null,
- excludeUserId?: number
-): Promise<void> {
- const db = getDb();
- const result = await db.execute({
- sql: `SELECT u.id FROM users u
- JOIN league_users lu ON lu.user_id = u.id
- WHERE lu.league_id = ? AND lu.role = 'admin' AND u.status = 'active'`,
- args: [leagueId],
- });
-
- for (const row of result.rows) {
- const adminId = Number(row.id);
- if (excludeUserId && adminId === excludeUserId) continue;
- await createNotification(adminId, title, message, type, leagueId, entityType, entityId);
- }
+export async function getUserByEmail(email: string): Promise<User | null> {
+  const result = await dbExec('SELECT * FROM users WHERE email = ?', [email.toLowerCase().trim()]);
+  const row = result.rows[0];
+  return row ? (row as unknown as User) : null;
 }
 
-export async function notifySuperadmins(
- title: string,
- message: string,
- type: 'info' | 'success' | 'warning' | 'alert' = 'info',
- leagueId?: number | null,
- entityType?: string | null,
- entityId?: number | null
-): Promise<void> {
- const db = getDb();
- const result = await db.execute({
- sql: "SELECT id FROM users WHERE role = 'superadmin' AND status = 'active'",
- args: [],
- });
- for (const row of result.rows) {
- await createNotification(Number(row.id), title, message, type, leagueId, entityType, entityId);
- }
+export async function listUsers(role?: UserRole): Promise<User[]> {
+  if (role) {
+    const result = await dbExec('SELECT * FROM users WHERE role = ? ORDER BY name', [role]);
+    return result.rows as unknown as User[];
+  }
+  const result = await dbExec('SELECT * FROM users ORDER BY name', []);
+  return result.rows as unknown as User[];
 }
 
-// Paginação genérica
-export type PaginatedResult<T> = {
- data: T[];
- total: number;
- page: number;
- pageSize: number;
- totalPages: number;
-};
-
-export async function paginate<T>(
- query: string,
- countQuery: string,
- params: unknown[],
- page: number,
- pageSize: number
-): Promise<PaginatedResult<T>> {
- const db = getDb();
- const offset = (page - 1) * pageSize;
-
- const countResult = await db.execute({ sql: countQuery, args: params as any[] });
- const total = Number(countResult.rows[0]?.count ?? 0);
-
- const dataResult = await db.execute({ sql: `${query} LIMIT ? OFFSET ?`, args: [...params, pageSize, offset] as any[] });
- const data = dataResult.rows as unknown as T[];
-
- return {
- data,
- total,
- page,
- pageSize,
- totalPages: Math.ceil(total / pageSize),
- };
+export async function getAuditLogs(limit: number = 50, offset: number = 0): Promise<AuditLog[]> {
+  const result = await dbExec(
+    'SELECT al.*, u.name as user_name, u.email as user_email FROM audit_logs al JOIN users u ON al.user_id = u.id ORDER BY al.created_at DESC LIMIT ? OFFSET ?',
+    [limit, offset]
+  );
+  return result.rows as unknown as AuditLog[];
 }

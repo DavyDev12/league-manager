@@ -1,147 +1,113 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { getCurrentUser } from '@/lib/auth';
+import { initDatabase, dbExec, logAudit } from '@/lib/db';
 import { z } from 'zod';
-import { getUserFromToken } from '@/lib/auth';
-import { getDb, dbExec, logAudit, userHasLeagueAccess, type Competition, type CompetitionGroup, type TeamRegistration } from '@/lib/db';
 
-const updateCompetitionSchema = z.object({
- name: z.string().min(2).optional(),
- sport_id: z.number().int().positive().optional().nullable(),
- season_id: z.number().int().positive().optional().nullable(),
- category: z.string().optional().nullable(),
- age_range: z.string().optional().nullable(),
- regulations: z.string().optional().nullable(),
- logo_url: z.string().url().optional().nullable(),
- format_type: z.enum(['round_robin', 'groups_knockout', 'knockout', 'double_knockout', 'friendly']).optional(),
- max_teams: z.number().int().positive().optional().nullable(),
- points_win: z.number().int().min(0).optional(),
- points_draw: z.number().int().min(0).optional(),
- points_loss: z.number().int().min(0).optional(),
- tiebreakers: z.array(z.string()).optional(),
- status: z.enum(['planning', 'registrations_open', 'registrations_closed', 'ongoing', 'finished', 'cancelled']).optional(),
- start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
- end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+const competitionUpdateSchema = z.object({
+  name: z.string().min(1).optional(),
+  season: z.string().min(1).optional(),
+  format: z.enum(['pontos_corridos', 'mata_mata', 'hibrido']).optional(),
+  status: z.enum(['planejamento', 'inscricoes_abertas', 'em_andamento', 'pausada', 'finalizada', 'cancelada']).optional(),
+  regulations: z.string().optional().nullable(),
+  points_win: z.number().int().min(0).optional(),
+  points_draw: z.number().int().min(0).optional(),
+  points_loss: z.number().int().min(0).optional(),
+  start_date: z.string().optional().nullable(),
+  end_date: z.string().optional().nullable(),
 });
 
 export async function GET(
- request: NextRequest,
- { params }: { params: { id: string } }
+  _request: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
 ) {
- const token = request.headers.get('authorization')?.replace('Bearer ', '');
- if (!token) return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
+  const user = await getCurrentUser();
+  if (!user) {
+    return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
+  }
 
- const user = await getUserFromToken(token);
- if (!user) return NextResponse.json({ error: 'Token inválido ou usuário suspenso' }, { status: 401 });
+  await initDatabase();
+  const { id } = await params;
+  const result = await dbExec('SELECT * FROM competitions WHERE id = ?', [Number(id)]);
 
- const competitionId = parseInt(params.id);
- if (isNaN(competitionId)) return NextResponse.json({ error: 'ID inválido' }, { status: 400 });
+  if (result.rows.length === 0) {
+    return NextResponse.json({ error: 'Competição não encontrada' }, { status: 404 });
+  }
 
- const db = getDb();
- const compResult = await db.execute({
- sql: `SELECT c.*, l.name as league_name, s.name as season_name, sp.name as sport_name
- FROM competitions c
- LEFT JOIN leagues l ON l.id = c.league_id
- LEFT JOIN seasons s ON s.id = c.season_id
- LEFT JOIN sports sp ON sp.id = c.sport_id
- WHERE c.id = ?`,
- args: [competitionId],
- });
- const competition = compResult.rows[0] as unknown as (Competition & { league_name: string; season_name: string | null; sport_name: string | null }) | undefined;
-
- if (!competition) return NextResponse.json({ error: 'Competição não encontrada' }, { status: 404 });
-
- if (user.role === 'admin_liga' && !(await userHasLeagueAccess(user.id, competition.league_id))) {
- return NextResponse.json({ error: 'Acesso negado a esta liga' }, { status: 403 });
- }
-
- const groupsResult = await db.execute({
- sql: `SELECT * FROM competition_groups WHERE competition_id = ? ORDER BY sort_order, name`,
- args: [competitionId],
- });
-
- const teamsResult = await db.execute({
- sql: `SELECT tr.*, t.name as team_name, t.shield_url, cg.name as group_name
- FROM team_registrations tr
- JOIN teams t ON t.id = tr.team_id
- LEFT JOIN competition_groups cg ON cg.id = tr.group_id
- WHERE tr.competition_id = ?
- ORDER BY t.name`,
- args: [competitionId],
- });
-
- const matchStatsResult = await db.execute({
- sql: `SELECT status, COUNT(*) as count FROM matches WHERE competition_id = ? GROUP BY status`,
- args: [competitionId],
- });
-
- return NextResponse.json({ competition, groups: groupsResult.rows, teams: teamsResult.rows, matchStats: matchStatsResult.rows });
+  return NextResponse.json(result.rows[0]);
 }
 
-export async function PATCH(
- request: NextRequest,
- { params }: { params: { id: string } }
+export async function PUT(
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
 ) {
- const token = request.headers.get('authorization')?.replace('Bearer ', '');
- if (!token) return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
+  const user = await getCurrentUser();
+  if (!user || user.role !== 'admin_liga') {
+    return NextResponse.json({ error: 'Não autorizado' }, { status: 403 });
+  }
 
- const user = await getUserFromToken(token);
- if (!user) return NextResponse.json({ error: 'Token inválido ou usuário suspenso' }, { status: 401 });
+  try {
+    const body = await request.json();
+    const parsed = competitionUpdateSchema.safeParse(body);
 
- const competitionId = parseInt(params.id);
- if (isNaN(competitionId)) return NextResponse.json({ error: 'ID inválido' }, { status: 400 });
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.errors[0]?.message || 'Dados inválidos' },
+        { status: 400 }
+      );
+    }
 
- try {
- const body = await request.json();
- const validated = updateCompetitionSchema.parse(body);
+    await initDatabase();
+    const { id } = await params;
+    const compId = Number(id);
+    const data = parsed.data;
 
- const db = getDb();
- const existingResult = await db.execute({ sql: 'SELECT * FROM competitions WHERE id = ?', args: [competitionId] });
- const existing = existingResult.rows[0] as unknown as Competition | undefined;
- if (!existing) return NextResponse.json({ error: 'Competição não encontrada' }, { status: 404 });
+    const fields: string[] = [];
+    const values: unknown[] = [];
 
- if (user.role === 'admin_liga' && !(await userHasLeagueAccess(user.id, existing.league_id))) {
- return NextResponse.json({ error: 'Acesso negado a esta liga' }, { status: 403 });
- }
+    for (const [key, value] of Object.entries(data)) {
+      if (value !== undefined) {
+        fields.push(`${key} = ?`);
+        values.push(value);
+      }
+    }
 
- const fields: string[] = [];
- const values: unknown[] = [];
+    if (fields.length === 0) {
+      return NextResponse.json({ error: 'Nenhum campo para atualizar' }, { status: 400 });
+    }
 
- const fieldMap: Record<string, string> = {
- name: 'name', sport_id: 'sport_id', season_id: 'season_id',
- category: 'category', age_range: 'age_range', regulations: 'regulations',
- logo_url: 'logo_url', format_type: 'format_type', max_teams: 'max_teams',
- points_win: 'points_win', points_draw: 'points_draw', points_loss: 'points_loss',
- status: 'status', start_date: 'start_date', end_date: 'end_date',
- };
+    fields.push('updated_at = CURRENT_TIMESTAMP');
+    values.push(compId);
 
- for (const [key, col] of Object.entries(fieldMap)) {
- if (key in validated) {
- fields.push(`${col} = ?`);
- values.push((validated as Record<string, unknown>)[key]);
- }
- }
+    await dbExec(`UPDATE competitions SET ${fields.join(', ')} WHERE id = ?`, values);
+    await logAudit(user.id, 'UPDATE_COMPETITION', 'competition', compId, `Updated competition ${compId}`);
 
- if (validated.tiebreakers) {
- fields.push('tiebreakers = ?');
- values.push(JSON.stringify(validated.tiebreakers));
- }
+    const updated = await dbExec('SELECT * FROM competitions WHERE id = ?', [compId]);
+    return NextResponse.json(updated.rows[0]);
+  } catch (error) {
+    console.error('Update competition error:', error);
+    return NextResponse.json({ error: 'Erro ao atualizar competição' }, { status: 500 });
+  }
+}
 
- if (fields.length > 0) {
- fields.push('updated_at = CURRENT_TIMESTAMP');
- values.push(competitionId);
- await dbExec(`UPDATE competitions SET ${fields.join(', ')} WHERE id = ?`, values);
- }
+export async function DELETE(
+  _request: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const user = await getCurrentUser();
+  if (!user || user.role !== 'admin_liga') {
+    return NextResponse.json({ error: 'Não autorizado' }, { status: 403 });
+  }
 
- const updatedResult = await db.execute({ sql: 'SELECT * FROM competitions WHERE id = ?', args: [competitionId] });
- const updated = updatedResult.rows[0] as unknown as Competition;
+  await initDatabase();
+  const { id } = await params;
+  const compId = Number(id);
 
- await logAudit(user.id, 'UPDATE_COMPETITION', 'competition', competitionId, `Updated competition: ${updated.name}`, request.headers.get('x-forwarded-for'));
+  const result = await dbExec('DELETE FROM competitions WHERE id = ?', [compId]);
 
- return NextResponse.json({ competition: updated });
- } catch (error) {
- if (error instanceof z.ZodError) {
- return NextResponse.json({ error: error.errors[0].message }, { status: 400 });
- }
- console.error('Error updating competition:', error);
- return NextResponse.json({ error: 'Erro interno do servidor' }, { status: 500 });
- }
+  if (!result.changes || result.changes === 0) {
+    return NextResponse.json({ error: 'Competição não encontrada' }, { status: 404 });
+  }
+
+  await logAudit(user.id, 'DELETE_COMPETITION', 'competition', compId, `Deleted competition ${compId}`);
+  return NextResponse.json({ success: true });
 }

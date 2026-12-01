@@ -1,94 +1,126 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getUserFromToken, findUserById, updateUserStatus, deleteUser, canManageUser } from '@/lib/auth';
-import { logAudit } from '@/lib/db';
+import { getCurrentUser, updateUserStatus, deleteUser } from '@/lib/auth';
+import { initDatabase, dbExec, logAudit, getUserById } from '@/lib/db';
+import { z } from 'zod';
+
+const updateUserSchema = z.object({
+  name: z.string().min(1).optional(),
+  role: z.enum(['superadmin', 'admin_liga']).optional(),
+  status: z.enum(['active', 'suspended']).optional(),
+});
 
 export async function GET(
- request: NextRequest,
- { params }: { params: { id: string } }
+  _request: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
 ) {
- const token = request.headers.get('authorization')?.replace('Bearer ', '');
- if (!token) return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
+  const user = await getCurrentUser();
+  if (!user || user.role !== 'superadmin') {
+    return NextResponse.json({ error: 'Não autorizado' }, { status: 403 });
+  }
 
- const requester = await getUserFromToken(token);
- if (!requester) return NextResponse.json({ error: 'Token inválido ou usuário suspenso' }, { status: 401 });
+  await initDatabase();
+  const { id } = await params;
+  const targetUser = await getUserById(Number(id));
 
- const userId = parseInt(params.id);
- if (isNaN(userId)) return NextResponse.json({ error: 'ID inválido' }, { status: 400 });
+  if (!targetUser) {
+    return NextResponse.json({ error: 'Usuário não encontrado' }, { status: 404 });
+  }
 
- if (!(await canManageUser(requester, userId))) {
- return NextResponse.json({ error: 'Sem permissão' }, { status: 403 });
- }
-
- const user = await findUserById(userId);
- if (!user) return NextResponse.json({ error: 'Usuário não encontrado' }, { status: 404 });
-
- return NextResponse.json({
- user: { id: user.id, email: user.email, name: user.name, role: user.role, status: user.status, created_at: user.created_at },
- });
+  const { password_hash, ...safeUser } = targetUser;
+  return NextResponse.json(safeUser);
 }
 
-export async function PATCH(
- request: NextRequest,
- { params }: { params: { id: string } }
+export async function PUT(
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
 ) {
- const token = request.headers.get('authorization')?.replace('Bearer ', '');
- if (!token) return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
+  const user = await getCurrentUser();
+  if (!user || user.role !== 'superadmin') {
+    return NextResponse.json({ error: 'Não autorizado' }, { status: 403 });
+  }
 
- const requester = await getUserFromToken(token);
- if (!requester) return NextResponse.json({ error: 'Token inválido ou usuário suspenso' }, { status: 401 });
+  try {
+    const body = await request.json();
+    const parsed = updateUserSchema.safeParse(body);
 
- const userId = parseInt(params.id);
- if (isNaN(userId)) return NextResponse.json({ error: 'ID inválido' }, { status: 400 });
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.errors[0]?.message || 'Dados inválidos' },
+        { status: 400 }
+      );
+    }
 
- if (!(await canManageUser(requester, userId))) {
- return NextResponse.json({ error: 'Sem permissão' }, { status: 403 });
- }
+    await initDatabase();
+    const { id } = await params;
+    const userId = Number(id);
+    const data = parsed.data;
 
- try {
- const body = await request.json();
- const { status } = body;
+    // Handle status change separately for audit logging
+    if (data.status) {
+      const success = await updateUserStatus(userId, data.status, user.id);
+      if (!success) {
+        return NextResponse.json({ error: 'Falha ao atualizar status' }, { status: 400 });
+      }
+    }
 
- if (status && !['active', 'suspended'].includes(status)) {
- return NextResponse.json({ error: 'Status inválido' }, { status: 400 });
- }
+    // Handle other fields
+    const fields: string[] = [];
+    const values: unknown[] = [];
 
- if (status) {
- const updated = await updateUserStatus(userId, status, requester.id);
- if (!updated) return NextResponse.json({ error: 'Usuário não encontrado' }, { status: 404 });
- }
+    if (data.name !== undefined) {
+      fields.push('name = ?');
+      values.push(data.name.trim());
+    }
+    if (data.role !== undefined) {
+      fields.push('role = ?');
+      values.push(data.role);
+    }
 
- const user = await findUserById(userId);
- return NextResponse.json({
- user: { id: user!.id, email: user!.email, name: user!.name, role: user!.role, status: user!.status },
- });
- } catch {
- return NextResponse.json({ error: 'Erro interno do servidor' }, { status: 500 });
- }
+    if (fields.length > 0) {
+      fields.push('updated_at = CURRENT_TIMESTAMP');
+      values.push(userId);
+      await dbExec(`UPDATE users SET ${fields.join(', ')} WHERE id = ?`, values);
+      await logAudit(user.id, 'UPDATE_USER', 'user', userId, `Updated user ${userId}`);
+    }
+
+    const updatedUser = await getUserById(userId);
+    if (!updatedUser) {
+      return NextResponse.json({ error: 'Usuário não encontrado' }, { status: 404 });
+    }
+
+    const { password_hash, ...safeUser } = updatedUser;
+    return NextResponse.json(safeUser);
+  } catch (error) {
+    console.error('Update user error:', error);
+    return NextResponse.json({ error: 'Erro ao atualizar usuário' }, { status: 500 });
+  }
 }
 
 export async function DELETE(
- request: NextRequest,
- { params }: { params: { id: string } }
+  _request: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
 ) {
- const token = request.headers.get('authorization')?.replace('Bearer ', '');
- if (!token) return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
+  const user = await getCurrentUser();
+  if (!user || user.role !== 'superadmin') {
+    return NextResponse.json({ error: 'Não autorizado' }, { status: 403 });
+  }
 
- const requester = await getUserFromToken(token);
- if (!requester) return NextResponse.json({ error: 'Token inválido ou usuário suspenso' }, { status: 401 });
+  const { id } = await params;
+  const userId = Number(id);
 
- const userId = parseInt(params.id);
- if (isNaN(userId)) return NextResponse.json({ error: 'ID inválido' }, { status: 400 });
+  // Prevent self-deletion
+  if (userId === user.id) {
+    return NextResponse.json({ error: 'Não é possível deletar sua própria conta' }, { status: 400 });
+  }
 
- if (userId === requester.id) {
- return NextResponse.json({ error: 'Não é possível excluir sua própria conta' }, { status: 400 });
- }
+  const success = await deleteUser(userId, user.id);
 
- if (!(await canManageUser(requester, userId))) {
- return NextResponse.json({ error: 'Sem permissão' }, { status: 403 });
- }
+  if (!success) {
+    return NextResponse.json(
+      { error: 'Falha ao deletar usuário. Pode ser o último superadmin.' },
+      { status: 400 }
+    );
+  }
 
- const deleted = await deleteUser(userId, requester.id);
- if (!deleted) return NextResponse.json({ error: 'Não foi possível excluir o usuário' }, { status: 400 });
-
- return NextResponse.json({ success: true });
+  return NextResponse.json({ success: true });
 }

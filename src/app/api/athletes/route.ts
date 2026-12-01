@@ -1,158 +1,114 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { getCurrentUser } from '@/lib/auth';
+import { initDatabase, dbExec, logAudit } from '@/lib/db';
 import { z } from 'zod';
-import { getUserFromToken } from '@/lib/auth';
-import { getDb, logAudit, paginate, userHasLeagueAccess, type Athlete, type AthleteStatus } from '@/lib/db';
 
-const createAthleteSchema = z.object({
- name: z.string().min(2, 'Nome deve ter pelo menos 2 caracteres'),
- sport_name: z.string().optional().nullable(),
- photo_url: z.string().url().optional().nullable(),
- birth_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Data deve ser YYYY-MM-DD').optional().nullable(),
- document: z.string().optional().nullable(),
- origin_city: z.string().optional().nullable(),
- phone: z.string().optional().nullable(),
- team_id: z.number().int().positive().optional().nullable(),
- league_id: z.number().int().positive('Liga é obrigatória'),
- jersey_number: z.number().int().min(0).max(999).optional().nullable(),
- position: z.string().optional().nullable(),
- dominant_foot: z.enum(['left', 'right', 'both']).optional().nullable(),
+const athleteSchema = z.object({
+  team_id: z.number().int().positive('Equipe é obrigatória'),
+  full_name: z.string().min(1, 'Nome é obrigatório'),
+  nickname: z.string().optional().nullable(),
+  position: z.string().min(1, 'Posição é obrigatória'),
+  jersey_number: z.number().int().min(0).max(99).optional().nullable(),
+  preferred_foot: z.enum(['direito', 'esquerdo', 'ambos']).optional().nullable(),
+  date_of_birth: z.string().optional().nullable(),
+  height_cm: z.number().int().min(50).max(250).optional().nullable(),
+  weight_kg: z.number().min(20).max(200).optional().nullable(),
+  status: z.enum(['ativo', 'lesionado', 'suspenso', 'transferencia', 'aposentado']).default('ativo'),
 });
 
-export async function GET(request: NextRequest) {
- const token = request.headers.get('authorization')?.replace('Bearer ', '');
- if (!token) return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
+export async function GET() {
+  const user = await getCurrentUser();
+  if (!user) {
+    return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
+  }
 
- const user = await getUserFromToken(token);
- if (!user) return NextResponse.json({ error: 'Token inválido ou usuário suspenso' }, { status: 401 });
+  await initDatabase();
 
- const url = request.nextUrl;
- const leagueId = parseInt(url.searchParams.get('league_id') || '0');
- const teamId = parseInt(url.searchParams.get('team_id') || '0');
- const page = Math.max(1, parseInt(url.searchParams.get('page') || '1'));
- const pageSize = Math.min(100, Math.max(1, parseInt(url.searchParams.get('pageSize') || '20')));
- const search = url.searchParams.get('search') || '';
- const status = url.searchParams.get('status') as AthleteStatus | null;
- const position = url.searchParams.get('position') || '';
+  let result;
+  if (user.role === 'superadmin') {
+    result = await dbExec(
+      `SELECT a.*, t.name as team_name, l.name as league_name
+       FROM athletes a
+       JOIN teams t ON a.team_id = t.id
+       JOIN leagues l ON t.league_id = l.id
+       ORDER BY a.full_name`,
+      []
+    );
+  } else {
+    const leagueResult = await dbExec('SELECT id FROM leagues WHERE responsible_user_id = ? LIMIT 1', [user.id]);
+    const league = leagueResult.rows[0] as Record<string, unknown> | undefined;
+    if (!league) {
+      return NextResponse.json([]);
+    }
+    result = await dbExec(
+      `SELECT a.*, t.name as team_name
+       FROM athletes a
+       JOIN teams t ON a.team_id = t.id
+       WHERE t.league_id = ?
+       ORDER BY a.full_name`,
+      [league.id as number]
+    );
+  }
 
- let whereClauses: string[] = [];
- let params: unknown[] = [];
-
- if (user.role === 'admin_liga') {
- if (leagueId && !(await userHasLeagueAccess(user.id, leagueId))) {
- return NextResponse.json({ error: 'Acesso negado a esta liga' }, { status: 403 });
- }
- if (!leagueId) {
- whereClauses.push(`a.league_id IN (SELECT league_id FROM league_users WHERE user_id = ?)`);
- params.push(user.id);
- } else {
- whereClauses.push('a.league_id = ?');
- params.push(leagueId);
- }
- } else {
- if (leagueId) {
- whereClauses.push('a.league_id = ?');
- params.push(leagueId);
- }
- }
-
- if (teamId) {
- whereClauses.push('a.team_id = ?');
- params.push(teamId);
- }
- if (search) {
- whereClauses.push('(a.name LIKE ? OR a.sport_name LIKE ? OR a.document LIKE ?)');
- const s = `%${search}%`;
- params.push(s, s, s);
- }
- if (status) {
- whereClauses.push('a.status = ?');
- params.push(status);
- }
- if (position) {
- whereClauses.push('a.position = ?');
- params.push(position);
- }
-
- const where = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
- const query = `SELECT a.*, t.name as team_name, l.name as league_name FROM athletes a LEFT JOIN teams t ON t.id = a.team_id LEFT JOIN leagues l ON l.id = a.league_id ${where} ORDER BY a.name ASC`;
- const countQuery = `SELECT COUNT(*) as count FROM athletes a ${where}`;
-
- const result = await paginate<Athlete & { team_name: string | null; league_name: string }>(query, countQuery, params, page, pageSize);
-
- return NextResponse.json(result);
+  return NextResponse.json(result.rows);
 }
 
 export async function POST(request: NextRequest) {
- const token = request.headers.get('authorization')?.replace('Bearer ', '');
- if (!token) return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
+  const user = await getCurrentUser();
+  if (!user || user.role !== 'admin_liga') {
+    return NextResponse.json({ error: 'Não autorizado' }, { status: 403 });
+  }
 
- const user = await getUserFromToken(token);
- if (!user) return NextResponse.json({ error: 'Token inválido ou usuário suspenso' }, { status: 401 });
+  try {
+    const body = await request.json();
+    const parsed = athleteSchema.safeParse(body);
 
- try {
- const body = await request.json();
- const validated = createAthleteSchema.parse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.errors[0]?.message || 'Dados inválidos' },
+        { status: 400 }
+      );
+    }
 
- if (user.role === 'admin_liga' && !(await userHasLeagueAccess(user.id, validated.league_id))) {
- return NextResponse.json({ error: 'Acesso negado a esta liga' }, { status: 403 });
- }
+    await initDatabase();
+    const data = parsed.data;
 
- const db = getDb();
+    // Verify team belongs to admin's league
+    const leagueResult = await dbExec('SELECT id FROM leagues WHERE responsible_user_id = ? LIMIT 1', [user.id]);
+    const league = leagueResult.rows[0] as Record<string, unknown> | undefined;
+    if (!league) {
+      return NextResponse.json({ error: 'Nenhuma liga vinculada' }, { status: 400 });
+    }
 
- const leagueResult = await db.execute({ sql: 'SELECT id, status FROM leagues WHERE id = ?', args: [validated.league_id] });
- const league = leagueResult.rows[0] as unknown as { id: number; status: string } | undefined;
- if (!league) return NextResponse.json({ error: 'Liga não encontrada' }, { status: 400 });
- if (league.status !== 'active') return NextResponse.json({ error: 'Liga não está ativa' }, { status: 400 });
+    const teamCheck = await dbExec('SELECT id FROM teams WHERE id = ? AND league_id = ?', [data.team_id, league.id as number]);
+    if (teamCheck.rows.length === 0) {
+      return NextResponse.json({ error: 'Equipe não encontrada ou não pertence à sua liga' }, { status: 400 });
+    }
 
- if (validated.team_id) {
- const teamResult = await db.execute({ sql: 'SELECT id, league_id, status FROM teams WHERE id = ?', args: [validated.team_id] });
- const team = teamResult.rows[0] as unknown as { id: number; league_id: number; status: string } | undefined;
- if (!team) return NextResponse.json({ error: 'Equipe não encontrada' }, { status: 400 });
- if (team.league_id !== validated.league_id) return NextResponse.json({ error: 'Equipe não pertence a esta liga' }, { status: 400 });
- if (team.status !== 'active') return NextResponse.json({ error: 'Equipe não está ativa' }, { status: 400 });
- }
+    const result = await dbExec(
+      `INSERT INTO athletes (team_id, full_name, nickname, position, jersey_number, preferred_foot, date_of_birth, height_cm, weight_kg, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        data.team_id,
+        data.full_name,
+        data.nickname ?? null,
+        data.position,
+        data.jersey_number ?? null,
+        data.preferred_foot ?? null,
+        data.date_of_birth ?? null,
+        data.height_cm ?? null,
+        data.weight_kg ?? null,
+        data.status,
+      ]
+    );
 
- if (validated.document) {
- const dupResult = await db.execute({ sql: 'SELECT id, name FROM athletes WHERE document = ? AND league_id = ?', args: [validated.document.trim(), validated.league_id] });
- const dupDoc = dupResult.rows[0] as unknown as { id: number; name: string } | undefined;
- if (dupDoc) return NextResponse.json({ error: `Atleta com este documento já cadastrado: ${dupDoc.name}` }, { status: 409 });
- }
- if (validated.birth_date) {
- const dupResult = await db.execute({ sql: 'SELECT id, name FROM athletes WHERE name = ? AND birth_date = ? AND league_id = ?', args: [validated.name.trim(), validated.birth_date, validated.league_id] });
- const dupNameBirth = dupResult.rows[0] as unknown as { id: number; name: string } | undefined;
- if (dupNameBirth) return NextResponse.json({ error: `Atleta com mesmo nome e data de nascimento já cadastrado: ${dupNameBirth.name}` }, { status: 409 });
- }
+    const athleteId = Number(result.lastInsertRowid ?? 0);
+    await logAudit(user.id, 'CREATE_ATHLETE', 'athlete', athleteId, `Created athlete: ${data.full_name}`);
 
- const result = await db.execute({
- sql: `INSERT INTO athletes (name, sport_name, photo_url, birth_date, document, origin_city, phone, team_id, league_id, jersey_number, position, dominant_foot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
- args: [
- validated.name.trim(), validated.sport_name?.trim() || null, validated.photo_url || null,
- validated.birth_date || null, validated.document?.trim() || null, validated.origin_city || null,
- validated.phone || null, validated.team_id || null, validated.league_id,
- validated.jersey_number ?? null, validated.position || null, validated.dominant_foot || null,
- ],
- });
-
- const athleteId = Number((result as any).lastInsertRowid);
-
- if (validated.team_id) {
- await db.execute({
- sql: "INSERT INTO athlete_history (athlete_id, team_id, league_id, start_date, jersey_number, position) VALUES (?, ?, ?, date('now'), ?, ?)",
- args: [athleteId, validated.team_id, validated.league_id, validated.jersey_number ?? null, validated.position || null],
- });
- }
-
- const athleteResult = await db.execute({ sql: 'SELECT * FROM athletes WHERE id = ?', args: [athleteId] });
- const athlete = athleteResult.rows[0] as unknown as Athlete;
-
- await logAudit(user.id, 'CREATE_ATHLETE', 'athlete', athleteId, `Created athlete: ${athlete.name} in league ${validated.league_id}`, request.headers.get('x-forwarded-for'));
-
- return NextResponse.json({ athlete }, { status: 201 });
- } catch (error) {
- if (error instanceof z.ZodError) {
- return NextResponse.json({ error: error.errors[0].message }, { status: 400 });
- }
- console.error('Error creating athlete:', error);
- return NextResponse.json({ error: 'Erro interno do servidor' }, { status: 500 });
- }
+    const newAthlete = await dbExec('SELECT * FROM athletes WHERE id = ?', [athleteId]);
+    return NextResponse.json(newAthlete.rows[0], { status: 201 });
+  } catch (error) {
+    console.error('Create athlete error:', error);
+    return NextResponse.json({ error: 'Erro ao criar atleta' }, { status: 500 });
+  }
 }
